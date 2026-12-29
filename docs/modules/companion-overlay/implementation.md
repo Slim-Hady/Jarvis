@@ -1,39 +1,87 @@
 # Module: `companion-overlay` — Implementation Spec
 
 **Code Path:** `src/{main.tsx, types.ts, companion/*, main/*}`  
-**Traces To:** `US-01`, `US-02`, `US-23`, `US-24` (`FR-02`, `FR-17`, `FR-32`, `FR-33`, `FR-34`, `FR-41`)
+**Traces To:** `US-01`, `US-02`, `US-23`, `US-24` (`FR-02`, `FR-17`, `FR-32`, `FR-33`, `FR-34`, `FR-41`)  
+**Decisions:** See [decisions.md](file:///home/mohamedhady/coding/jarvis/docs/modules/companion-overlay/decisions.md)
 
-## Responsibilities
-1. **Window Routing (`src/main.tsx`):**
-   - Inspects the Tauri window label (`"companion"` vs `"main"`) and mounts
-     `CompanionApp` or `MainApp`.
-2. **Floating 2D Companion (`src/companion/`):**
-   - Transparent, frameless, skip-taskbar overlay window.
-   - `CharacterRenderer.tsx` renders any character pack from `characters/`:
-     - `"image"` (GIF / WebP / PNG / SVG, with optional `"pixelated": true`
-       for pixel art such as Itachi).
-     - `"lottie"` (`.json` animation).
-     - `"spritesheet"` (horizontal PNG strip with frame size & FPS).
-   - `StatusBadges.tsx` renders clear state cues even for minimal packs:
-     - `Listening`: active mic ring + greeting bubble.
-     - `Thinking`: thought cloud (`"Thinking..."`).
-     - `Idea`: lit lightbulb/lamp.
-     - `NoIdea`: dimmed/off lamp + error note.
-     - `Speaking`: speech wave + instant **Stop** control.
-   - Clicking the character toggles quick controls: **Stop** and **Settings**.
-3. **Control Workspace (`src/main/MainApp.tsx`):**
-   - Wake-Word ON/OFF toggle, Wake Phrase & User Name (`Sir`/`Hady`) inputs,
-     Push-to-Talk button & shortcut.
-   - Character picker (lists all folders in `characters/`) + **Open Folder** +
-     **Refresh**.
-   - Voice picker (lists all folders in `voices/`) + **Download Default Assets**
-     + **Test Greeting**.
-   - **Run in Background** toggle + explicit **Turn Off / Quit** button.
-   - State preview buttons (`Listening`, `Thinking`, `Idea`, `NoIdea`,
-     `Speaking`, `Sleep`).
+---
 
-## Test Plan
-- `pnpm build` passes with strict TypeScript (`tsc && vite build`).
-- Manual test on Pop!_OS: verify default buddy renders transparently, drop
-  custom `characters/itachi/` pack, click Refresh, switch to Itachi, and
-  verify crisp pixel rendering + all status badges.
+## 1. File Breakdown
+
+```text
+src/
+├── main.tsx                        # Routes by window label: "companion" vs "main"
+├── types.ts                        # Shared TS types matching Rust FSM, Config & Assets
+├── companion/
+│   ├── CompanionApp.tsx            # Transparent root, subscribes to "assistant:state"
+│   ├── CharacterRenderer.tsx       # Renders SVG / GIF / PNG / WebP / Lottie / SpriteSheet
+│   ├── StatusBadges.tsx            # Mic ring, thought cloud, lamp ON/OFF, greeting, Stop/Settings
+│   └── companion.css               # Transparent body, animations, pixelated rendering
+└── main/
+    ├── MainApp.tsx                 # Full Control Workspace (US-01 Settings & Controls)
+    └── main.css                    # Clean dark desktop settings UI
+```
+
+---
+
+## 2. `character.json` Pack Contract
+
+```json
+{
+  "name": "Itachi",
+  "version": "1.0",
+  "format": "image",
+  "width": 160,
+  "height": 160,
+  "pixelated": true,
+  "states": {
+    "idle": "idle.gif",
+    "listening": "listening.gif",
+    "thinking": "thinking.gif",
+    "speaking": "speaking.gif",
+    "idea": "idea.gif",
+    "no_idea": "no_idea.gif"
+  }
+}
+```
+
+- Uses Tauri's `convertFileSrc` (with asset protocol scoped strictly to
+  `$APPDATA/jarvis/characters/**`) to load local character pack files safely.
+- When `"pixelated": true`, applies `image-rendering: pixelated` so pixel-art
+  sprites (e.g., Itachi) stay crisp with zero blur.
+
+---
+
+## 3. UI Controls in `MainApp.tsx` (`US-01`)
+1. **Activation & Identity:**
+   - **Wake-Word Listening** toggle (OFF by default) + live mic status badge.
+   - **Assistant Name** (`Jarvis`), **Wake Phrase** (`HEY JARVIS`), **Your
+     Name** (`Sir` / `Hady`), **Greeting Preview** (`"Hey, Hady, how are you
+     doing?"`).
+   - **Push-to-Talk** button + shortcut display (`Alt+Space`).
+2. **2D Companion Character:**
+   - Dropdown of all discovered folders in `characters/` (`default-buddy`,
+     `itachi`, etc.).
+   - **Open Characters Folder** + **Refresh** buttons.
+3. **Offline Voice (TTS) & Wake Model:**
+   - Dropdown of all discovered Piper voices in `voices/` (`en_US-ryan-medium`).
+   - **Download Default Voice & Wake Model** button (with progress bar).
+   - **Test Greeting** + **Open Voices Folder** buttons.
+4. **Power & Background:**
+   - **Run in Background (Tray)** toggle.
+   - **Start on Login** toggle.
+   - Explicit red **Turn Off / Quit Jarvis** button.
+5. **Live Companion State Preview:**
+   - One-click buttons for `Listening`, `Thinking`, `Idea (Lamp ON)`,
+     `NoIdea (Lamp OFF)`, `Speaking`, and `Sleeping`.
+
+---
+
+## 4. Verification & Tests
+- `pnpm build` (`tsc && vite build`) passes with zero errors under strict TS.
+- Manual Pop!_OS checks:
+  - `companion` window renders with transparent background and zero title bar.
+  - Clicking **Thinking** shows thought cloud; **Idea** turns lamp ON;
+    **NoIdea** turns lamp OFF; **Stop** hides companion immediately.
+  - Dropping `characters/itachi/` and clicking **Refresh** loads Itachi with
+    crisp pixel rendering.

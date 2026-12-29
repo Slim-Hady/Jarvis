@@ -1,13 +1,73 @@
-# Architectural Decision Records (ADRs)
+# Project-Wide Architectural Decisions (ADRs)
 
-Project-wide technical decisions live here as numbered ADRs (`ADR-001-*.md`,
-`ADR-002-*.md`, etc.). Module-specific decisions live inside each module's own
-folder under `docs/modules/<module-name>/decisions.md`.
+Every cross-cutting decision made during product and architecture design is
+recorded here. Module-specific decisions live inside each module's own folder
+under `docs/modules/<module-name>/decisions.md`.
 
-## Index
+---
 
-- **Desktop Framework:** Tauri v2 (Rust backend + React/TypeScript frontend) — Windows 10/11 and Linux.
-- **Primary Initial Hosted AI Provider:** OpenCode Free (local server + official auth), alongside Groq API, Google Gemini API, and any local model runtime (Qwen 3.5 4B reference model).
-- **Offline Wake-Word Engine:** Sherpa-ONNX KWS Zipformer 3.3M (Apache-2.0, supports custom wake phrases).
-- **Default Offline Voice (TTS):** Piper `en_US-ryan-medium` (MIT), folder-discovered under `voices/`.
-- **2D Companion Assets:** Folder-discovered under `characters/` (built-in open-source default + user-supplied packs such as Itachi).
+## ADR-001: Desktop Stack — Rust + Tauri v2 + React/TypeScript
+- **Decision:** Build Jarvis in **Rust** with **Tauri v2** (backend in Rust,
+  UI in React + TypeScript + Vite), targeting **Windows 10/11** and **Linux**
+  (tested on **Pop!_OS 26.04 LTS / COSMIC Wayland**).
+- **Why:** Matches OpenCode Desktop's Rust approach, gives tiny binaries and
+  low RAM overhead (uses OS WebView instead of bundling Chromium), keeps audio
+  and OS automation native in Rust, and supports future mobile pairing cleanly.
+- **Alternatives rejected:** Electron (heavy RAM/binary), pure-Rust GUI
+  (`egui`/`iced`/`Slint` — harder to build rich animated 2D overlays, Lottie,
+  and full settings/chat UI quickly).
+
+## ADR-002: AI Providers — OpenCode Free First, Groq API, Gemini API & Any Local Model
+- **Decision:** Build a unified `ModelProvider` trait with four initial
+  targets:
+  1. **OpenCode** (primary initial hosted option, starting with **Ember 1.1**
+     Free, plus Go where available). Ember 1.1 runs in OpenCode's cloud;
+     Jarvis connects through the locally installed `opencode` CLI bridge and
+     official `opencode auth login` (never asks for passwords).
+  2. **Groq API** (fast hosted inference — explicitly **Groq**, not xAI/Grok).
+  3. **Google Gemini API**.
+  4. **Local Model Runtimes** supporting **any compatible local model**;
+     **Qwen 3.5 4B** is the developer's initial reference model on their laptop,
+     never hardcoded as the only option.
+- **Rules:** Never silently switch providers on failure; preserve conversation
+  state on error; require provider conformance tests before marking a provider
+  supported.
+
+## ADR-003: Pure Local Storage — Zero External Database Servers
+- **Decision:** Split local persistence into four isolated buckets on the
+  user's machine:
+  1. `config.json` — human-readable preferences, names, toggles, and everyday
+     defaults (**never stores secrets**).
+  2. `jarvis.db` (embedded SQLite) — conversations, messages, activity log,
+     skill capability grants, background jobs, and paired devices.
+  3. **OS Secure Keyring** — hosted API keys **only** (Secret Service on
+     Linux, Credential Manager on Windows).
+  4. **Local Assets Folder** (`~/.local/share/jarvis/` or `%APPDATA%/jarvis/`)
+     — `models/`, `voices/`, `characters/`, `skills/`.
+- **Why:** Zero setup (no Docker/Postgres), instant privacy wipe, strict
+  secret isolation.
+
+## ADR-004: Folder-Driven Swappable Assets & Open-Source Hygiene
+- **Decision:** All 2D characters, offline voices, wake-word/STT models, and
+  skills are **folder-discovered** at runtime—never hardcoded in source code.
+- **Open-Source Rule:** Commit only original or open-source-licensed defaults
+  (e.g., original `default-buddy`, Apache-2.0 Sherpa-ONNX KWS, MIT Piper
+  voices) to Git. Third-party or copyrighted characters (such as Itachi or
+  Iron Man) load strictly from the user's local `characters/` folder and are
+  never committed to the repo.
+
+## ADR-005: Hybrid Coding Workflows (`FR-36`, Later Milestone)
+- **Decision:** For coding requests, delegate to **OpenCode** when connected;
+  when running only a local model, open the user's code editor (asking which
+  if multiple exist, opening VS Code directly if it is the only one), use
+  available extensions/terminal/file tools, verify and summarize changes, and
+  support on-demand **line-by-line file walkthroughs**.
+- **Alternatives rejected:** Faking keyboard typing line-by-line inside VS
+  Code UI (slow, fragile, hijacks mouse/keyboard).
+
+## ADR-006: Documentation & Diagram Discipline
+- **Decision:** Organize implementation docs strictly **by module name** under
+  `docs/modules/<module-name>/` (never by user story). Use `interview-me` /
+  `grilling` before designing, write `implementation.md` and `decisions.md`
+  before coding, and keep left-to-right **C4-PlantUML** diagrams synced via
+  `.agents/skills/architecture-diagrams/SKILL.md`.
