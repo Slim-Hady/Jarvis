@@ -2,7 +2,7 @@
 
 This document defines the system architecture of Jarvis using the **C4 Model**
 (Context → Container → Component) backed by standard **C4-PlantUML** source
-files in `adr/diagrams/puml/` and rendered PNGs in `adr/diagrams/images/`.
+files in `docs/architecture/diagrams/puml/` and rendered PNGs in `docs/architecture/diagrams/images/`.
 
 ---
 
@@ -10,7 +10,7 @@ files in `adr/diagrams/puml/` and rendered PNGs in `adr/diagrams/images/`.
 
 ![Jarvis C4 System Context](./diagrams/images/c4-context.png)
 
-Source: [c4-context.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/puml/c4-context.puml)
+Source: [c4-context.puml](file:///home/mohamedhady/coding/jarvis/docs/architecture/diagrams/puml/c4-context.puml)
 
 ---
 
@@ -18,7 +18,7 @@ Source: [c4-context.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/pu
 
 ![Jarvis C4 Container Diagram](./diagrams/images/c4-container.png)
 
-Source: [c4-container.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/puml/c4-container.puml)
+Source: [c4-container.puml](file:///home/mohamedhady/coding/jarvis/docs/architecture/diagrams/puml/c4-container.puml)
 
 ---
 
@@ -26,7 +26,7 @@ Source: [c4-container.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/
 
 ![Jarvis C4 Core Component Diagram](./diagrams/images/c4-component-core.png)
 
-Source: [c4-component-core.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/puml/c4-component-core.puml)
+Source: [c4-component-core.puml](file:///home/mohamedhady/coding/jarvis/docs/architecture/diagrams/puml/c4-component-core.puml)
 
 ---
 
@@ -34,7 +34,7 @@ Source: [c4-component-core.puml](file:///home/mohamedhady/coding/jarvis/adr/diag
 
 ![Jarvis Finite State Machine](./diagrams/images/fsm.png)
 
-Source: [fsm.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/puml/fsm.puml)
+Source: [fsm.puml](file:///home/mohamedhady/coding/jarvis/docs/architecture/diagrams/puml/fsm.puml)
 
 ---
 
@@ -42,7 +42,7 @@ Source: [fsm.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/puml/fsm.
 
 ![Jarvis Request and Safety Flow](./diagrams/images/request-flow.png)
 
-Source: [request-flow.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/puml/request-flow.puml)
+Source: [request-flow.puml](file:///home/mohamedhady/coding/jarvis/docs/architecture/diagrams/puml/request-flow.puml)
 
 ---
 
@@ -50,7 +50,7 @@ Source: [request-flow.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/
 
 ![Jarvis Logical Data Model](./diagrams/images/logical-data-model.png)
 
-Source: [logical-data-model.puml](file:///home/mohamedhady/coding/jarvis/adr/diagrams/puml/logical-data-model.puml)
+Source: [logical-data-model.puml](file:///home/mohamedhady/coding/jarvis/docs/architecture/diagrams/puml/logical-data-model.puml)
 
 ---
 

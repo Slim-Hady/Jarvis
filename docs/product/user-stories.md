@@ -1,7 +1,7 @@
 # Jarvis — User Stories
 
 User stories derived directly from the functional requirements in
-[requirments.md](file:///home/mohamedhady/coding/jarvis/adr/requirments.md).
+[requirements.md](file:///home/mohamedhady/coding/jarvis/docs/product/requirements.md).
 Each story is tagged with its target release (`[v1]` or `[Later]`) and mapped
 to the exact `FR-*` IDs it satisfies.
 

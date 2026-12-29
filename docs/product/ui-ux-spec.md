@@ -2,8 +2,8 @@
 
 This document defines the user interface, interaction model, and visual
 behavior for Jarvis (or any custom name chosen by the user, e.g., "Ivy").
-It aligns with [requirments.md](file:///home/mohamedhady/coding/jarvis/adr/requirments.md)
-and [user-stories.md](file:///home/mohamedhady/coding/jarvis/adr/user-stories.md).
+It aligns with [requirements.md](file:///home/mohamedhady/coding/jarvis/docs/product/requirements.md)
+and [user-stories.md](file:///home/mohamedhady/coding/jarvis/docs/product/user-stories.md).
 
 ---
 
