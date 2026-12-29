@@ -1,0 +1,35 @@
+@startuml Jarvis_FSM
+skinparam shadowing false
+skinparam roundcorner 12
+skinparam dpi 150
+skinparam nodesep 45
+skinparam ranksep 50
+skinparam stateBackgroundColor #F8FAFC
+skinparam stateBorderColor #334155
+
+[*] -right-> Sleeping
+
+Sleeping -right-> Active : Wake Phrase or\nPush-to-Talk
+
+state Active {
+  [*] -down-> Listening
+  Listening -down-> Thinking : Input Received
+
+  Thinking -right-> Clarifying : Missing Detail
+  Clarifying -up-> Listening : User Answers
+
+  Thinking -left-> Confirming : Sensitive Action
+  Confirming -down-> Executing : Confirmed Once
+
+  Thinking -down-> Executing : Safe Action
+  Thinking -down-> Ready : Direct Reply
+
+  Executing -down-> Ready : Verified Success
+  Executing -left-> Blocked : Failed / Unverified
+
+  Ready -right-> Speaking : Speech Enabled
+}
+
+Active -left-> Sleeping : Completed / Dismissed / Stop
+
+@enduml

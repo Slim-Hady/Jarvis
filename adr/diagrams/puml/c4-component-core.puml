@@ -1,0 +1,52 @@
+@startuml Jarvis_C4_Component_Core
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+skinparam nodesep 45
+skinparam ranksep 55
+
+title Component Diagram — Core Engine
+
+Container(ui, "UI Layer", "Overlay + Workspace", "Displays state, chat, and confirmations.")
+Container(voice, "Voice Service", "Audio Pipeline", "Wake-word, STT, and TTS.")
+
+Container_Boundary(core, "Core Engine") {
+    Component(fsm, "State Machine", "Coordinator", "Authoritative session state.")
+    Component(router, "Intent Router", "Dispatcher", "Fast local path vs AI path.")
+    Component(context_skills, "Context & Skills", "Prompt Builder", "History, defaults, silent skills.")
+    Component(model_gw, "Model Gateway", "Provider Interface", "Streaming, cancel, no silent fallback.")
+
+    Component(safety_gate, "Safety Gate", "Policy Enforcer", "Capability grants & single approval.")
+    Component(job_runner, "Job Coordinator", "Async Runner", "Non-blocking long-running tasks.")
+    Component(action_exec, "Action Executor", "Tool Runner", "Desktop, browser, and coding actions.")
+    Component(verifier, "Outcome Verifier", "Validator", "Verifies real outcome & logs audit.")
+
+    Rel_R(fsm, router, "User input")
+    Rel_R(router, context_skills, "Complex request")
+    Rel_R(context_skills, model_gw, "Prompt + skills")
+
+    Rel_D(router, safety_gate, "Fast local command")
+    Rel_D(model_gw, safety_gate, "Proposed action")
+    Rel_R(safety_gate, job_runner, "Long task")
+    Rel_R(safety_gate, action_exec, "Immediate action")
+    Rel_D(job_runner, action_exec, "Runs steps")
+    Rel_R(action_exec, verifier, "Raw result")
+    Rel_U(verifier, fsm, "Verified outcome")
+}
+
+ContainerDb(config_store, "Settings Store", "Config", "Preferences (no secrets).")
+ContainerDb(local_db, "Local Database", "Embedded SQL", "History, audit, grants.")
+System_Ext(keyring, "OS Credential Store", "API keys only.")
+System_Ext(ai_providers, "AI Model Providers", "Hosted & local models.")
+System_Ext(host_os, "Host OS & Browser", "Apps, browser, editor.")
+
+Rel_D(ui, fsm, "Controls & confirmations")
+Rel_D(voice, fsm, "Wake & transcript")
+Rel_D(context_skills, config_store, "Reads defaults")
+Rel_D(model_gw, keyring, "Reads API keys")
+Rel_D(model_gw, ai_providers, "Inference")
+Rel_D(safety_gate, local_db, "Checks grants")
+Rel_D(verifier, local_db, "Writes audit log")
+Rel_D(action_exec, host_os, "Executes actions")
+
+@enduml

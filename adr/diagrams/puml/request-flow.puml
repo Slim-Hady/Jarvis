@@ -1,0 +1,46 @@
+@startuml Jarvis_Request_Flow
+skinparam shadowing false
+skinparam roundcorner 8
+skinparam dpi 150
+skinparam sequenceParticipantBackgroundColor #F8FAFC
+skinparam sequenceParticipantBorderColor #334155
+
+actor User
+participant "Voice & Companion" as UI
+participant "Core Orchestration" as Core
+participant "Model Gateway" as AI
+participant "Safety Gate & Actions" as Exec
+
+User -> UI : Wake phrase or Push-to-Talk
+UI -> Core : Activate
+Core -> UI : State = Listening
+
+User -> Core : Request (voice or text)
+Core -> UI : State = Thinking
+
+alt Simple local command
+  Core -> Exec : Fast local action
+else Natural or multi-step request
+  Core -> AI : Prompt + context + silently matched skills
+  AI --> Core : Reply or proposed action
+  opt Missing required details
+    Core -> UI : Ask one concise question
+    User -> Core : Answers
+  end
+  Core -> Exec : Check grants & safety policy
+end
+
+opt Sensitive operation
+  Exec -> UI : Show target & exact change
+  User -> Exec : Explicit single confirmation
+end
+
+Exec --> Core : Verified outcome or error
+
+alt Verified success
+  Core -> UI : State = Idea / Speaking + log activity
+else Failed or blocked
+  Core -> UI : State = No Idea / Error + log activity
+end
+
+@enduml

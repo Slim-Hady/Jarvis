@@ -1,0 +1,26 @@
+@startuml Jarvis_C4_Context
+!include <C4/C4_Context>
+
+LAYOUT_LEFT_RIGHT()
+LAYOUT_WITH_LEGEND()
+
+title System Context — Jarvis
+
+Person(user, "User", "Interacts by voice or text and approves sensitive actions.")
+System_Ext(mobile, "Mobile Client", "Sends remote voice commands (future).")
+
+System(jarvis, "Jarvis", "Voice-first personal desktop agent.")
+
+System_Ext(ai_providers, "AI Model Providers", "Hosted APIs and local inference runtimes.")
+System_Ext(coding_agent, "Coding Agent", "External coding CLI for delegated implementation.")
+System_Ext(host_os, "Host Operating System", "Desktop apps, browser, files, and editor.")
+System_Ext(keyring, "OS Credential Store", "Encrypted storage for API credentials.")
+
+Rel(user, jarvis, "Speaks / chats / confirms")
+Rel(mobile, jarvis, "Remote commands", "Authenticated LAN")
+Rel(jarvis, ai_providers, "Inference requests", "HTTPS / Local API")
+Rel(jarvis, coding_agent, "Coding tasks", "Local IPC / HTTP")
+Rel(jarvis, host_os, "Desktop & browser actions", "OS APIs")
+Rel(jarvis, keyring, "API secrets", "Keyring API")
+
+@enduml

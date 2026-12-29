@@ -1,0 +1,118 @@
+@startuml Jarvis_Logical_Data_Model
+left to right direction
+skinparam shadowing false
+skinparam roundcorner 8
+skinparam dpi 150
+skinparam nodesep 55
+skinparam ranksep 95
+skinparam entityBackgroundColor #F8FAFC
+skinparam entityBorderColor #334155
+
+entity USER_PROFILE {
+  * user_id : id
+  --
+  assistant_name : string
+  wake_phrase : string
+  user_display_name : string
+  default_language : string
+  background_mode_enabled : boolean
+  preferred_browser : string
+  preferred_editor : string
+  preferred_terminal : string
+  workspace_path : string
+}
+
+entity CONVERSATION {
+  * conversation_id : id
+  --
+  title : string
+  language : string
+  created_at : timestamp
+}
+
+entity MESSAGE {
+  * message_id : id
+  --
+  conversation_id : id <<FK>>
+  sender : string
+  content : text
+  provider_name : string
+  model_name : string
+  created_at : timestamp
+}
+
+entity ACTIVITY_RECORD {
+  * record_id : id
+  --
+  conversation_id : id <<FK>>
+  requested_task : string
+  action_type : string
+  target : string
+  confirmation_required : boolean
+  confirmed : boolean
+  verified_outcome : string
+  created_at : timestamp
+}
+
+entity BACKGROUND_JOB {
+  * job_id : id
+  --
+  job_kind : string
+  status : string
+  progress_summary : string
+  started_at : timestamp
+}
+
+entity PAIRED_DEVICE {
+  * device_id : id
+  --
+  device_name : string
+  trust_fingerprint : string
+  revoked : boolean
+  paired_at : timestamp
+}
+
+entity SKILL {
+  * skill_id : id
+  --
+  name : string
+  description : text
+  origin : string
+  enabled : boolean
+}
+
+entity CAPABILITY_GRANT {
+  * grant_id : id
+  --
+  skill_id : id <<FK>>
+  capability_name : string
+  allowed : boolean
+}
+
+entity PROVIDER {
+  * provider_id : id
+  --
+  name : string
+  type : string
+  remote_data_flow : boolean
+  enabled : boolean
+}
+
+entity CREDENTIAL_REF {
+  * ref_id : id
+  --
+  provider_id : id <<FK>>
+  vault_key : string
+}
+
+USER_PROFILE ||--o{ CONVERSATION : " owns "
+USER_PROFILE ||--o{ BACKGROUND_JOB : " runs "
+USER_PROFILE ||--o{ PAIRED_DEVICE : " pairs "
+
+CONVERSATION ||--o{ MESSAGE : " contains "
+CONVERSATION ||--o{ ACTIVITY_RECORD : " produces "
+
+SKILL ||--o{ CAPABILITY_GRANT : " declares "
+PROVIDER ||--o{ CREDENTIAL_REF : " authenticates via "
+
+@enduml
