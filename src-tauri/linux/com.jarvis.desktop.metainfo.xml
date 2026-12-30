@@ -28,6 +28,11 @@
   <url type="homepage">https://github.com/Slim-Hady/Jarvis</url>
   <url type="bugtracker">https://github.com/Slim-Hady/Jarvis/issues</url>
   <releases>
+    <release version="0.2.5" date="2026-12-30">
+      <description>
+        <p>Adds user-selectable model Thinking Level (Minimal, Low, Medium, High), seamless Gemini Live auto-reconnect on GoAway or socket drops, reliable BrowserNavigate pixel-diff fallback when Firefox is unfocused, dynamic OS default microphone tracking with live device name, Wake Word enabled by default with auto-start after pack install, and an OpenWakeWord silence energy gate dropping standby CPU below 0.5%.</p>
+      </description>
+    </release>
     <release version="0.2.4" date="2026-12-30">
       <description>
         <p>Modular on-demand asset packs and smaller stripped release builds: 0 MB download needed for Gemini Live cloud voice, tiny ~12 MB Linux / ~22 MB Windows wake-word pack instead of forcing a ~360 MB offline download, optional Offline Voice (Piper Ryan), Offline Speech (Whisper tiny.en int8), and Custom Wake Phrase packs in Settings, plus thin-LTO stripped binaries.</p>

@@ -80,10 +80,11 @@ jobs:
           releaseBody: |
             Open-source, voice-first autonomous desktop agent for Windows 10/11 and Linux.
 
-            ### What's new in v0.2.4
-            - **95% Smaller First-Run Setup (0 MB Cloud Start or ~12 MB Wake Pack):** Talk immediately with Gemini Live (`0 MB` downloaded!) or install just the tiny **Wake Word Pack** (`~12 MB` Linux / `~22 MB` Windows — OpenWakeWord `"Hey Jarvis"` + ONNX Runtime + Silero VAD) instead of forcing a ~360 MB monolithic offline download
-            - **Modular On-Demand Offline Packs (`Settings → Voice & Audio`):** Only download **Offline Voice (`Piper Ryan`)**, **Offline Speech (`Whisper tiny.en int8`, ~40 MB on disk)**, or **Custom Wake Phrase (`Sherpa KWS`)** if you actually want 100% offline mode; stale `.part` temp files are auto-cleaned
-            - **~42% Smaller Release Binary:** Enabled `strip`, thin LTO, and size optimization in `[profile.release]` (keeping `ort` and `image` at full `-O3` speed) for leaner Windows and Linux installers
+            ### What's new in v0.2.5
+            - **Model Thinking Level Control (`Settings → Models`):** Pick **Minimal** (~250 ms fastest voice), **Low** (default), **Medium**, or **High** reasoning for Gemini Live and reasoning-capable REST models
+            - **Seamless Gemini Live Auto-Reconnect:** Silently reconnects on server `GoAway` or brief socket drops (preserving full workspace context) instead of stopping with a red error line
+            - **Reliable Browser Navigation:** Verifies screen change after `Ctrl+L` and automatically opens the target URL directly in your browser if Jarvis's own window had focus (no more false "Navigated active tab" reports)
+            - **Dynamic System Default Mic + Wake Word On by Default:** Automatically follows the microphone/headset set in your OS Sound Settings (showing its active name in Settings), defaults Wake Word to **On** (auto-starting right after installing the ~12 MB wake pack), and adds a Siri-style silence energy gate cutting quiet standby CPU below 0.5%
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
