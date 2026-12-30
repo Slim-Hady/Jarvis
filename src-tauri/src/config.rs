@@ -62,7 +62,7 @@ pub struct AppConfig {
     pub active_provider_id: String,
     /// Speech-to-text backend while awake (`offline` = local Whisper, `groq_whisper` = cloud Whisper Large v3 Turbo with 0 MB local STT RAM).
     pub stt_engine: SttEngineKind,
-    /// Silence pause duration (ms) before finalizing a spoken utterance (`500..=2500`, default `1200`).
+    /// Silence pause duration (ms) before finalizing a spoken utterance (default `850` ms).
     pub stt_silence_ms: u32,
     /// Legacy compatibility fields (migrated into `providers` automatically if present).
     #[serde(default, skip_serializing)]

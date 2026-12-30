@@ -2,8 +2,8 @@
 !include <C4/C4_Component>
 
 LAYOUT_WITH_LEGEND()
-skinparam nodesep 45
-skinparam ranksep 55
+skinparam nodesep 25
+skinparam ranksep 40
 
 title Component Diagram — Core Engine
 
@@ -20,6 +20,7 @@ Container_Boundary(core, "Core Engine") {
     Component(job_runner, "Job Coordinator", "Async Runner", "Non-blocking long-running tasks.")
     Component(action_exec, "Action Executor", "Tool Runner", "Desktop, browser, and coding actions.")
     Component(verifier, "Outcome Verifier", "Validator", "Verifies real outcome & logs audit.")
+    Component(update_svc, "Update Service", "Signed Updater", "Checks & installs signed releases.")
 
     Rel_R(fsm, router, "User input")
     Rel_R(router, context_skills, "Complex request")
@@ -39,8 +40,10 @@ ContainerDb(local_db, "Local Database", "Embedded SQL", "History, audit, grants.
 System_Ext(keyring, "OS Credential Store", "API keys only.")
 System_Ext(ai_providers, "AI Model Providers", "Hosted & local models.")
 System_Ext(host_os, "Host OS & Browser", "Apps, browser, editor.")
+System_Ext(update_feed, "Release Feed", "Signed installers & manifest.")
 
 Rel_D(ui, fsm, "Controls & confirmations")
+Rel_D(ui, update_svc, "Check / install")
 Rel_D(voice, fsm, "Wake & transcript")
 Rel_D(context_skills, config_store, "Reads defaults")
 Rel_D(model_gw, keyring, "Reads API keys")
@@ -48,5 +51,6 @@ Rel_D(model_gw, ai_providers, "Inference")
 Rel_D(safety_gate, local_db, "Checks grants")
 Rel_D(verifier, local_db, "Writes audit log")
 Rel_D(action_exec, host_os, "Executes actions")
+Rel_D(update_svc, update_feed, "Manifest & packages")
 
 @enduml

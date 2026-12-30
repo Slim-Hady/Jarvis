@@ -64,7 +64,7 @@ Triggered on tag pushes matching `v*` and manual `workflow_dispatch` (`tag` inpu
 
 ---
 
-## 4. In-App Update Flow (`src-tauri/src/updater.rs` or `lib.rs` + `commands.rs`)
+## 4. In-App Update Flow (`src-tauri/src/updater.rs` + `commands.rs`)
 
 - Plugin: `tauri-plugin-updater` registered in `tauri::Builder` with `pubkey` and `endpoints: ["https://github.com/Slim-Hady/Jarvis/releases/latest/download/latest.json"]`, `windows.installMode: "passive"`.
 - Custom Tauri IPC commands (no broad frontend updater permissions needed in `capabilities/default.json`):
