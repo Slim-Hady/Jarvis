@@ -1,9 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capabilities for Jarvis",
-  "windows": ["main"],
+  "description": "Default desktop capabilities for Jarvis main and companion windows",
+  "windows": ["main", "companion"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:event:default",
+    "core:window:allow-start-dragging"
   ]
 }
