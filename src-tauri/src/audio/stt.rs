@@ -365,6 +365,10 @@ pub struct NativeMoonshineStt {
     recognizer: *const SherpaOnnxOfflineRecognizer,
     vad: *const SherpaOnnxVoiceActivityDetector,
     vad_pending: Vec<f32>,
+    /// Unclipped 16 kHz microphone history aligned with Silero VAD sample indices
+    /// so we can extract pristine audio with real pre-roll and post-roll context.
+    raw_history: Vec<f32>,
+    raw_history_offset: usize,
 }
 
 unsafe impl Send for NativeMoonshineStt {}
@@ -411,11 +415,11 @@ impl NativeMoonshineStt {
         let mut vad_cfg: SherpaOnnxVadModelConfig = unsafe { std::mem::zeroed() };
         vad_cfg.silero_vad = SherpaOnnxSileroVadModelConfig {
             model: vad_c.as_ptr(),
-            threshold: 0.30,
-            min_silence_duration: 0.30,
-            min_speech_duration: 0.12,
+            threshold: 0.28,
+            min_silence_duration: 0.25,
+            min_speech_duration: 0.10,
             window_size: VAD_WINDOW_SAMPLES as i32,
-            max_speech_duration: 8.0,
+            max_speech_duration: 4.5,
         };
         vad_cfg.sample_rate = 16_000;
         vad_cfg.num_threads = 1;
@@ -459,12 +463,16 @@ impl NativeMoonshineStt {
             recognizer,
             vad,
             vad_pending: Vec::with_capacity(VAD_WINDOW_SAMPLES * 4),
+            raw_history: Vec::with_capacity(16_000 * 10),
+            raw_history_offset: 0,
         })
     }
 
     /// Resets VAD state and clears buffered audio (e.g., on wake or after TTS finishes).
     pub fn reset(&mut self) {
         self.vad_pending.clear();
+        self.raw_history.clear();
+        self.raw_history_offset = 0;
         unsafe {
             if let Ok(clear) = self
                 .lib
@@ -488,9 +496,19 @@ impl NativeMoonshineStt {
             return Ok(Vec::new());
         }
 
-        // Feed clean, unclipped audio into Silero VAD (quiet segments are softly
-        // peak-normalized after extraction without hard clipping).
-        self.vad_pending.extend_from_slice(samples);
+        // Keep pristine unclipped audio in `raw_history` while feeding smooth 6x tanh
+        // soft-boosted audio into Silero VAD so quiet USB mics (-24 dB) trigger reliably.
+        self.raw_history.extend_from_slice(samples);
+        for &s in samples {
+            self.vad_pending.push((s * 6.0).tanh());
+        }
+        // Cap raw history to last ~12 seconds to keep RAM tiny.
+        const MAX_HISTORY: usize = 16_000 * 12;
+        if self.raw_history.len() > MAX_HISTORY {
+            let drop_n = self.raw_history.len() - MAX_HISTORY;
+            self.raw_history.drain(..drop_n);
+            self.raw_history_offset += drop_n;
+        }
 
         let mut transcripts = Vec::new();
 
@@ -523,26 +541,38 @@ impl NativeMoonshineStt {
                 while vad_empty(self.vad) == 0 {
                     let seg_ptr = vad_front(self.vad);
                     if !seg_ptr.is_null() {
+                        let start_abs = (*seg_ptr).start.max(0) as usize;
                         let n = (*seg_ptr).n.max(0) as usize;
                         if n > 0 && !(*seg_ptr).samples.is_null() {
-                            let seg_slice = std::slice::from_raw_parts((*seg_ptr).samples, n);
-                            // Soft-normalize quiet USB mic clips (never clipping loud speech)
-                            // and pad 100 ms of clean silence at edges for crisp consonant onset.
+                            // Extract pristine unclipped audio from raw_history with 150 ms real
+                            // pre-roll and post-roll so initial/final consonants are never chopped.
+                            let roll = 2400usize; // 150 ms @ 16 kHz
+                            let seg_slice: &[f32] = if start_abs >= self.raw_history_offset {
+                                let rel_start = start_abs.saturating_sub(self.raw_history_offset);
+                                let from = rel_start.saturating_sub(roll);
+                                let to = (rel_start + n + roll).min(self.raw_history.len());
+                                if to > from {
+                                    &self.raw_history[from..to]
+                                } else {
+                                    std::slice::from_raw_parts((*seg_ptr).samples, n)
+                                }
+                            } else {
+                                std::slice::from_raw_parts((*seg_ptr).samples, n)
+                            };
+
+                            // Soft peak-normalize quiet USB mic clips (up to 20x for -24 dB mics) without clipping.
                             let peak = seg_slice
                                 .iter()
                                 .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
-                            let gain = if peak > 0.005 && peak < 0.35 {
-                                (0.65 / peak).min(4.0)
+                            let gain = if peak > 0.002 && peak < 0.80 {
+                                (0.85 / peak).min(20.0)
                             } else {
                                 1.0
                             };
-                            let pad = 1600usize; // 100 ms @ 16 kHz
-                            let mut clean = Vec::with_capacity(pad + n + pad);
-                            clean.resize(pad, 0.0_f32);
+                            let mut clean = Vec::with_capacity(seg_slice.len());
                             for &s in seg_slice {
                                 clean.push((s * gain).clamp(-0.98, 0.98));
                             }
-                            clean.resize(clean.len() + pad, 0.0_f32);
 
                             if let Ok(text) = self.transcribe_samples(&clean) {
                                 if !text.is_empty() {
@@ -741,37 +771,41 @@ mod tests {
         ];
 
         let silence = vec![0.0_f32; 1600];
-        for (wav_path, expected_id) in cases {
-            stt.reset();
-            let raw = fs::read(wav_path).unwrap();
-            let samples: Vec<f32> = raw[44..]
-                .chunks_exact(2)
-                .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
-                .collect();
+        // Test BOTH normal volume (1.0x) AND very quiet USB mic volume (0.08x = -22 dB).
+        for scale in [1.0_f32, 0.08_f32] {
+            for (wav_path, expected_id) in cases {
+                stt.reset();
+                let raw = fs::read(wav_path).unwrap();
+                let samples: Vec<f32> = raw[44..]
+                    .chunks_exact(2)
+                    .map(|b| (i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0) * scale)
+                    .collect();
 
-            let t0 = Instant::now();
-            let mut texts = Vec::new();
-            // Prepend 200 ms silence like a live microphone stream.
-            for _ in 0..2 {
-                texts.extend(stt.accept_samples(&silence).unwrap());
-            }
-            for chunk in samples.chunks(1600) {
-                texts.extend(stt.accept_samples(chunk).unwrap());
-            }
-            for _ in 0..6 {
-                texts.extend(stt.accept_samples(&silence).unwrap());
-            }
-            let elapsed_ms = t0.elapsed().as_millis();
-            println!("VAD+Moonshine({wav_path}) -> {texts:?} (total loop {elapsed_ms}ms)");
+                let t0 = Instant::now();
+                let mut texts = Vec::new();
+                for _ in 0..2 {
+                    texts.extend(stt.accept_samples(&silence).unwrap());
+                }
+                for chunk in samples.chunks(1600) {
+                    texts.extend(stt.accept_samples(chunk).unwrap());
+                }
+                for _ in 0..5 {
+                    texts.extend(stt.accept_samples(&silence).unwrap());
+                }
+                let elapsed_ms = t0.elapsed().as_millis();
+                println!(
+                    "VAD+Moonshine(scale={scale}, {wav_path}) -> {texts:?} ({elapsed_ms}ms)"
+                );
 
-            let matched = texts
-                .iter()
-                .find_map(|t| match_transcript_to_shortcut(t, &shortcuts));
-            assert_eq!(
-                matched.as_deref(),
-                Some(expected_id),
-                "VAD+Moonshine transcripts {texts:?} failed to match {expected_id}"
-            );
+                let matched = texts
+                    .iter()
+                    .find_map(|t| match_transcript_to_shortcut(t, &shortcuts));
+                assert_eq!(
+                    matched.as_deref(),
+                    Some(expected_id),
+                    "VAD+Moonshine (scale={scale}) transcripts {texts:?} failed to match {expected_id}"
+                );
+            }
         }
     }
 }

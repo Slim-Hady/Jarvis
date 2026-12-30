@@ -18,7 +18,7 @@ pub mod wake_word;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 
 pub const AUDIO_GATE_SLEEPING: u8 = 0;
@@ -94,24 +94,31 @@ impl AudioService {
     /// - `AUDIO_GATE_LISTENING`: BOTH wake-word (for `"I am here with you, {user}."`) and all
     ///   enabled shortcuts (built-in + custom) listen on CPU.
     /// - `AUDIO_GATE_SPEAKING`: paused (+ 600 ms echo cooldown) so speaker audio never triggers commands.
-    pub fn start_wake_word<FWake, FShortcut, FErr>(
+    pub fn start_wake_word<FWake, FShortcut, FTranscript, FErr>(
         &self,
         kws_dir: &Path,
         phrase: &str,
-        shortcuts: &[(String, String)],
+        live_shortcuts: Arc<RwLock<Vec<(String, String)>>>,
         input_device: Option<&str>,
         audio_gate: Arc<AtomicU8>,
         on_wake: FWake,
         on_shortcut: FShortcut,
+        on_transcript: FTranscript,
         on_error: FErr,
     ) -> Result<(), String>
     where
         FWake: Fn() + Send + 'static,
         FShortcut: Fn(String) + Send + 'static,
+        FTranscript: Fn(String, bool) + Send + 'static,
         FErr: Fn(String) + Send + 'static,
     {
         // Stop any previous worker cleanly first so we never open duplicate mic streams.
         self.stop_wake_word();
+
+        let initial_shortcuts = live_shortcuts
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
 
         // Prefer dedicated OpenWakeWord `hey_jarvis` engine when phrase is "HEY JARVIS"
         // and OWW models are available (much faster & far higher recall across accents).
@@ -138,7 +145,7 @@ impl AudioService {
             };
 
         // Prefer Silero VAD + Moonshine Base (int8) local STT for awake shortcuts:
-        // far higher accuracy across accents and ~100-160 ms latency on desktop CPUs.
+        // far higher accuracy across accents and ~30-45 ms inference on desktop CPUs.
         // Automatically falls back to Sherpa-ONNX KWS if models/stt/ is not downloaded yet.
         let mut moonshine_stt: Option<NativeMoonshineStt> =
             if resolve_stt_files(models_dir).is_some() {
@@ -146,7 +153,7 @@ impl AudioService {
                     Ok(stt) => {
                         info!(
                             target: "jarvis::audio",
-                            shortcuts = shortcuts.len(),
+                            shortcuts = initial_shortcuts.len(),
                             "using Silero VAD + Moonshine STT for awake voice commands"
                         );
                         Some(stt)
@@ -161,19 +168,19 @@ impl AudioService {
             };
 
         let mut shortcuts_engine: Option<SherpaKwsEngine> =
-            if moonshine_stt.is_some() || shortcuts.is_empty() {
+            if moonshine_stt.is_some() || initial_shortcuts.is_empty() {
                 None
             } else {
                 match SherpaKwsEngine::load_labeled_phrases(
                     kws_dir,
-                    shortcuts,
+                    &initial_shortcuts,
                     "jarvis_shortcuts_keywords.txt",
                 ) {
                     Ok(mut kws) => match kws.activate_runtime() {
                         Ok(()) => {
                             info!(
                                 target: "jarvis::audio",
-                                count = shortcuts.len(),
+                                count = initial_shortcuts.len(),
                                 "awake-only KWS fallback voice shortcuts spotter ready"
                             );
                             Some(kws)
@@ -191,7 +198,6 @@ impl AudioService {
             };
 
         let wake_phrase_owned = phrase.to_string();
-        let shortcuts_owned: Vec<(String, String)> = shortcuts.to_vec();
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let (capture, rx) = MicCaptureStream::start(Arc::clone(&stop_flag), input_device)?;
@@ -238,7 +244,7 @@ impl AudioService {
                                 if let Some(ref mut skws) = shortcuts_engine {
                                     skws.reset();
                                 }
-                                post_speech_cooldown = 6; // ~600 ms echo decay
+                                post_speech_cooldown = 2; // ~200 ms echo decay
                                 prev_gate = gate;
                             }
 
@@ -264,6 +270,10 @@ impl AudioService {
                             if gate == AUDIO_GATE_LISTENING {
                                 if let Some(ref mut stt) = moonshine_stt {
                                     if let Ok(transcripts) = stt.accept_samples(&chunk) {
+                                        let current_shortcuts = live_shortcuts
+                                            .read()
+                                            .map(|g| g.clone())
+                                            .unwrap_or_default();
                                         let mut handled = false;
                                         for text in transcripts {
                                             info!(
@@ -272,7 +282,7 @@ impl AudioService {
                                                 "awake speech recognized"
                                             );
                                             if let Some(matched_id) =
-                                                match_transcript_to_shortcut(&text, &shortcuts_owned)
+                                                match_transcript_to_shortcut(&text, &current_shortcuts)
                                             {
                                                 info!(
                                                     target: "jarvis::audio",
@@ -280,6 +290,7 @@ impl AudioService {
                                                     transcript = %text,
                                                     "voice shortcut matched via Moonshine STT"
                                                 );
+                                                on_transcript(text.clone(), true);
                                                 if matched_id == crate::shortcuts::BUILTIN_TURN_OFF_ID {
                                                     mic_active.store(false, Ordering::SeqCst);
                                                     worker_stop.store(true, Ordering::SeqCst);
@@ -297,11 +308,13 @@ impl AudioService {
                                                     transcript = %text,
                                                     "repeat wake phrase matched via Moonshine STT"
                                                 );
+                                                on_transcript(text.clone(), true);
                                                 engine.reset();
                                                 on_wake();
                                                 handled = true;
                                                 break;
                                             }
+                                            on_transcript(text, false);
                                         }
                                         if handled {
                                             continue;
@@ -454,7 +467,7 @@ impl AudioService {
                         let res = engine.synthesize(&text);
                         if let Ok((ref samples, sr)) = res {
                             if let Ok(mut guard) = speech_cache.lock() {
-                                if guard.len() >= 8 {
+                                if guard.len() >= 24 {
                                     guard.clear();
                                 }
                                 guard.insert(cache_key, (samples.clone(), sr));
@@ -516,7 +529,7 @@ impl AudioService {
             .spawn(move || match engine.synthesize(&text) {
                 Ok((samples, sr)) => {
                     if let Ok(mut guard) = speech_cache.lock() {
-                        if guard.len() >= 8 {
+                        if guard.len() >= 24 {
                             guard.clear();
                         }
                         guard.insert(cache_key, (samples, sr));

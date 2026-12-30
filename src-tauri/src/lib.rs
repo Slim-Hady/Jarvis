@@ -44,6 +44,13 @@ use crate::window::{
 };
 
 pub const CONFIG_UPDATED_EVENT: &str = "config:updated";
+pub const STT_TRANSCRIPT_EVENT: &str = "stt:transcript";
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SttTranscriptEvent {
+    pub text: String,
+    pub matched: bool,
+}
 
 /// Shared application state managed by Tauri.
 ///
@@ -56,6 +63,7 @@ pub struct AppRuntime {
     audio: AudioService,
     config_warning: RwLock<Option<String>>,
     audio_gate: Arc<AtomicU8>,
+    live_shortcuts: Arc<RwLock<Vec<(String, String)>>>,
     last_activity_at: Arc<Mutex<Instant>>,
     reminder_stop: Arc<AtomicBool>,
 }
@@ -63,6 +71,7 @@ pub struct AppRuntime {
 impl AppRuntime {
     pub fn bootstrap(paths: AppPaths) -> Result<Self, String> {
         let loaded = load_or_init_config(&paths)?;
+        let initial_shortcuts = loaded.config.enabled_shortcut_phrases();
         Ok(Self {
             fsm: Mutex::new(StateMachine::new()),
             config: RwLock::new(loaded.config),
@@ -70,6 +79,7 @@ impl AppRuntime {
             audio: AudioService::new(),
             config_warning: RwLock::new(loaded.warning),
             audio_gate: Arc::new(AtomicU8::new(AUDIO_GATE_SLEEPING)),
+            live_shortcuts: Arc::new(RwLock::new(initial_shortcuts)),
             last_activity_at: Arc::new(Mutex::new(Instant::now())),
             reminder_stop: Arc::new(AtomicBool::new(false)),
         })
@@ -376,13 +386,16 @@ impl AppRuntime {
 
         self.persist_config(app, &previous, &next)?;
 
-        // If wake phrase, assistant name, shortcuts, or input microphone changed while
-        // wake-word is actively listening, reload the CPU spotters immediately.
+        // Always sync live shortcuts in RAM immediately (0 ms update for Moonshine STT!).
+        // Only restart the capture/model thread when wake phrase or microphone changes
+        // (or when Moonshine STT isn't installed and the KWS fallback must re-encode keywords).
+        let stt_installed = crate::audio::stt::resolve_stt_files(&self.paths.models_dir).is_some();
         if next.wake_word_enabled
             && (next.wake_phrase != previous.wake_phrase
-                || next.assistant_name != previous.assistant_name
-                || next.shortcuts != previous.shortcuts
-                || next.input_device != previous.input_device)
+                || next.input_device != previous.input_device
+                || (!stt_installed
+                    && (next.assistant_name != previous.assistant_name
+                        || next.shortcuts != previous.shortcuts)))
         {
             if let Err(err) = self.set_wake_word_enabled(app, true) {
                 warn!(target: "jarvis::runtime", error = %err, "failed to reload wake-word stream");
@@ -403,6 +416,9 @@ impl AppRuntime {
         if let Ok(mut guard) = self.config.write() {
             *guard = next.clone();
         }
+        if let Ok(mut live) = self.live_shortcuts.write() {
+            *live = next.enabled_shortcut_phrases();
+        }
 
         if next.floating_orb_enabled != previous.floating_orb_enabled && !next.floating_orb_enabled {
             hide_companion(app);
@@ -422,6 +438,7 @@ impl AppRuntime {
             || next.user_display_name != previous.user_display_name
             || next.greeting_template != previous.greeting_template
             || next.assistant_name != previous.assistant_name
+            || next.shortcuts != previous.shortcuts
         {
             self.prewarm_voice_phrases(next);
         }
@@ -440,6 +457,17 @@ impl AppRuntime {
             &cfg.active_voice,
             cfg.format_already_listening(),
         );
+        for shortcut in &cfg.shortcuts {
+            if shortcut.enabled {
+                if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
+                    self.audio.prewarm_greeting(
+                        &self.paths.voices_dir,
+                        &cfg.active_voice,
+                        reply,
+                    );
+                }
+            }
+        }
     }
 
     /// Starts or stops opt-in wake-word microphone capture.
@@ -459,7 +487,9 @@ impl AppRuntime {
 
         let cfg = self.config_snapshot();
         let phrase = cfg.wake_phrase.clone();
-        let shortcuts = cfg.enabled_shortcut_phrases();
+        if let Ok(mut live) = self.live_shortcuts.write() {
+            *live = cfg.enabled_shortcut_phrases();
+        }
         let input_device = if cfg.input_device.is_empty() {
             None
         } else {
@@ -467,12 +497,13 @@ impl AppRuntime {
         };
         let app_wake = app.clone();
         let app_shortcut = app.clone();
+        let app_transcript = app.clone();
         let app_err = app.clone();
 
         let result = self.audio.start_wake_word(
             &self.paths.kws_dir,
             &phrase,
-            &shortcuts,
+            Arc::clone(&self.live_shortcuts),
             input_device.as_deref(),
             Arc::clone(&self.audio_gate),
             move || {
@@ -490,6 +521,12 @@ impl AppRuntime {
             move |shortcut_id| {
                 let runtime = app_shortcut.state::<AppRuntime>();
                 let _ = runtime.execute_shortcut_by_id(&app_shortcut, &shortcut_id);
+            },
+            move |text, matched| {
+                let _ = app_transcript.emit(
+                    STT_TRANSCRIPT_EVENT,
+                    SttTranscriptEvent { text, matched },
+                );
             },
             move |err_msg| {
                 let runtime = app_err.state::<AppRuntime>();
