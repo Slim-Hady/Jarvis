@@ -960,26 +960,60 @@ async fn execute_single_tool(
                 }
             }
             // Fallback for unmanaged browsers (e.g. Firefox without extension):
-            // Navigate the SAME active browser tab via Ctrl+L (Cmd+L on macOS) -> type URL -> Enter!
+            // 1. Snapshot a fast 20 ms pure-Rust luma thumb BEFORE Ctrl+L.
+            // 2. Try same-tab navigation via Ctrl+L (Cmd+L on macOS) -> type URL -> Enter.
+            // 3. Measure pixel diff: if < 1.2% changed (e.g. Jarvis itself had window focus
+            //    instead of Firefox!), IMMEDIATELY fall back to `open_browser_tab` so the URL
+            //    actually opens truthfully instead of silently doing nothing (`ADR-LV-09`).
             let norm_url = crate::os_util::normalize_http_url(url)?;
+            let before_thumb = capture_screen_luma_thumb().await;
             let nav_hotkey = if cfg!(target_os = "macos") { "cmd+l" } else { "ctrl+l" };
             let _ = tokio::task::spawn_blocking(move || os_hotkey(nav_hotkey)).await;
-            tokio::time::sleep(Duration::from_millis(180)).await;
+            tokio::time::sleep(Duration::from_millis(160)).await;
             let u_clone = norm_url.clone();
-            tokio::task::spawn_blocking(move || os_type(&u_clone, true))
-                .await
-                .map_err(|e| format!("Same-tab navigate typing failed: {e}"))??;
-            tokio::time::sleep(Duration::from_millis(1800)).await;
-            let vision_frame = match capture_verification_screen(None).await {
-                Ok(cap) => Some((
+            let _ = tokio::task::spawn_blocking(move || os_type(&u_clone, true)).await;
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+
+            let post = capture_verification_screen_with_thumb(None).await;
+            let (mut vision_cap, after_thumb) = match post {
+                Ok((cap, thumb)) => (Some(cap), thumb),
+                Err(_) => (None, None),
+            };
+            let diff_pct = match (before_thumb.as_deref(), after_thumb.as_deref()) {
+                (Some(b), Some(a)) => compute_frame_diff_pct(b, a),
+                _ => 100.0,
+            };
+
+            let mut used_direct_fallback = false;
+            if diff_pct < 1.2 {
+                // Active window did NOT react to Ctrl+L (e.g. Jarvis window was focused).
+                // Open the target URL directly in the user's browser so it is guaranteed to open!
+                open_browser_tab(Some(&norm_url), None, None, desktop)?;
+                used_direct_fallback = true;
+                tokio::time::sleep(Duration::from_millis(1400)).await;
+                if let Ok(cap) = capture_verification_screen(None).await {
+                    vision_cap = Some(cap);
+                }
+            }
+
+            let vision_frame = vision_cap.map(|cap| {
+                (
                     format!(
-                        "POST-NAVIGATION VERIFICATION SCREENSHOT after navigating the active browser tab to `{norm_url}` (Ctrl+L + URL + Enter). Verify the page actually loaded and matches the user's request before claiming success!"
+                        "POST-NAVIGATION VERIFICATION SCREENSHOT after navigating to `{norm_url}` ({}). Verify the exact target page actually loaded before claiming success!",
+                        if used_direct_fallback {
+                            "opened directly in browser after Ctrl+L missed unfocused browser"
+                        } else {
+                            "Ctrl+L + URL + Enter"
+                        }
                     ),
                     cap.data_url,
-                )),
-                Err(_) => None,
+                )
+            });
+            let summary = if used_direct_fallback {
+                format!("Opened {norm_url} in browser")
+            } else {
+                format!("Navigated active tab to {norm_url}")
             };
-            let summary = format!("Navigated active tab to {norm_url}");
             let obs = format!(
                 "{summary}. Post-navigation verification screenshot attached — VERIFY the page loaded properly before replying!"
             );

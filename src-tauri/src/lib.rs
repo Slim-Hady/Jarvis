@@ -36,7 +36,7 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::agent::{run_autonomous_job, AgentHooks};
-use crate::audio::capture::list_input_devices;
+use crate::audio::capture::{get_default_input_device_name, list_input_devices};
 use crate::audio::desktop_audio::DesktopAudioGate;
 use crate::audio::stt::SttLoadOptions;
 use crate::audio::{
@@ -184,6 +184,10 @@ impl AppRuntime {
         self.is_quitting.load(Ordering::SeqCst)
     }
 
+    pub fn is_mic_active(&self) -> bool {
+        self.audio.is_mic_active()
+    }
+
     /// Resets conversation history for the currently active workspace (`FR-06`).
     pub fn clear_conversation(&self) {
         let active_id = self.config_snapshot().active_workspace_id;
@@ -243,6 +247,7 @@ impl AppRuntime {
             tts_ready,
             kws_ready,
             input_devices: list_input_devices(),
+            default_input_device: get_default_input_device_name(),
             configured_provider_keys,
             browser_bridge: self.browser_bridge.status_blocking(),
             computer_control: inspect_computer_control_status(),
@@ -1481,13 +1486,22 @@ pub fn run() {
             runtime.browser_bridge().start();
             updater::spawn_startup_check(handle.clone());
 
-            // Honor persisted opt-in wake_word_enabled only if models/runtime are genuinely ready.
+            // Auto-start wake word on boot when enabled and models are installed; if models
+            // aren't downloaded yet, keep `wake_word_enabled = true` so installing the ~12 MB
+            // wake pack immediately starts listening without making the user hunt for a toggle (`ADR-VP-14`).
             if cfg.wake_word_enabled {
-                if let Err(err) = runtime.set_wake_word_enabled(handle, true) {
-                    warn!(
+                if scan_assets(runtime.paths()).kws.ready {
+                    if let Err(err) = runtime.set_wake_word_enabled(handle, true) {
+                        warn!(
+                            target: "jarvis::lifecycle",
+                            error = %err,
+                            "wake word failed to start on boot"
+                        );
+                    }
+                } else {
+                    info!(
                         target: "jarvis::lifecycle",
-                        error = %err,
-                        "saved wake_word_enabled could not start on boot; auto-disabled cleanly"
+                        "wake word enabled by default; waiting for lightweight wake pack install"
                     );
                 }
             }

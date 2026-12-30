@@ -73,6 +73,42 @@ pub fn list_input_devices() -> Vec<InputDevice> {
     }
 }
 
+/// Returns the friendly name of the currently active OS default input device (`ADR-VP-14`)
+/// so the UI shows e.g. `"System Default (USB-MIC Mono)"` matching the user's OS Sound Settings.
+pub fn get_default_input_device_name() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        return crate::audio::win_audio::default_input_device_name_win();
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let out = Command::new("pactl")
+            .arg("get-default-source")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let default_id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if default_id.is_empty() {
+            return None;
+        }
+        let devices = list_input_devices();
+        if let Some(found) = devices.into_iter().find(|d| d.id == default_id) {
+            return Some(found.name);
+        }
+        return Some(default_id);
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
+}
+
 /// Target sample rate expected by Sherpa-ONNX KWS models.
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 /// 100 ms slice at 16 kHz mono.
@@ -247,7 +283,25 @@ fn spawn_platform_capture_process(
 ) -> Result<(Child, CaptureSampleFormat), String> {
     #[cfg(target_os = "linux")]
     {
-        let device = input_device.map(str::trim).filter(|s| !s.is_empty());
+        // If a previously pinned device ID is no longer connected (e.g., unplugged USB mic
+        // or headset), fall back cleanly to the active OS default source (`ADR-VP-14`).
+        let requested = input_device.map(str::trim).filter(|s| !s.is_empty());
+        let device = match requested {
+            Some(id) => {
+                let available = list_input_devices();
+                if available.is_empty() || available.iter().any(|d| d.id == id) {
+                    Some(id)
+                } else {
+                    warn!(
+                        target: "jarvis::capture",
+                        device = id,
+                        "pinned input device not found; following system default input instead"
+                    );
+                    None
+                }
+            }
+            None => None,
+        };
 
         let mut pw_args: Vec<String> = vec![
             "--raw".into(),
@@ -290,21 +344,13 @@ fn spawn_platform_capture_process(
             "-".into(),
         ];
 
-        // When a specific Pulse/PipeWire source name is selected from `pactl`,
-        // prefer `parec` first since it binds directly to exact `pactl` source names.
-        let candidates: Vec<(&str, Vec<String>, CaptureSampleFormat)> = if device.is_some() {
-            vec![
-                ("parec", parec_args, CaptureSampleFormat::F32Le),
-                ("pw-record", pw_args, CaptureSampleFormat::F32Le),
-                ("arecord", arecord_args, CaptureSampleFormat::I16Le),
-            ]
-        } else {
-            vec![
-                ("pw-record", pw_args, CaptureSampleFormat::F32Le),
-                ("parec", parec_args, CaptureSampleFormat::F32Le),
-                ("arecord", arecord_args, CaptureSampleFormat::I16Le),
-            ]
-        };
+        // Prefer `parec` FIRST for both System Default (follows PipeWire/PulseAudio `@DEFAULT_SOURCE@`
+        // live whenever the user switches mic/headset in OS Sound Settings!) and explicit `pactl` sources.
+        let candidates: Vec<(&str, Vec<String>, CaptureSampleFormat)> = vec![
+            ("parec", parec_args, CaptureSampleFormat::F32Le),
+            ("pw-record", pw_args, CaptureSampleFormat::F32Le),
+            ("arecord", arecord_args, CaptureSampleFormat::I16Le),
+        ];
 
         for (bin, args, fmt) in candidates {
             match Command::new(bin)

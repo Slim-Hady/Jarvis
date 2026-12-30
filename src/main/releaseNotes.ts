@@ -4,6 +4,28 @@ export interface ReleaseHighlight {
 }
 
 const VERSION_HIGHLIGHTS: Record<string, ReleaseHighlight[]> = {
+  "0.2.5": [
+    {
+      title: "Model Thinking Level Control (Minimal / Low / Medium / High)",
+      detail:
+        "Pick your preferred speed-vs-reasoning tradeoff right in Settings → Models for both real-time Gemini Live and REST models.",
+    },
+    {
+      title: "Seamless Live Auto-Reconnect & Reliable Browser Navigation",
+      detail:
+        "Gemini Live now silently reconnects on server GoAway or brief socket drops instead of flashing a red stop error, and browser navigation automatically opens URLs directly if Firefox wasn't focused.",
+    },
+    {
+      title: "Follows Your OS Default Mic + Wake Word On by Default",
+      detail:
+        "Jarvis automatically tracks the microphone or headset selected in your OS Sound Settings (and displays its active name in Settings), defaults Wake Word to On, and auto-starts listening as soon as the ~12 MB wake pack installs.",
+    },
+    {
+      title: "Ultra-Low Standby CPU (<0.5%)",
+      detail:
+        "Added a Siri-style silence energy gate to OpenWakeWord so quiet-room standby CPU drops from ~3.3% down to near zero while keeping instant 'Hey Jarvis' wake-up.",
+    },
+  ],
   "0.2.4": [
     {
       title: "Up to ~60% Smaller App Binary",
@@ -91,5 +113,5 @@ export function getHighlightsForVersion(version: string): ReleaseHighlight[] {
   if (VERSION_HIGHLIGHTS[clean]) {
     return VERSION_HIGHLIGHTS[clean];
   }
-  return VERSION_HIGHLIGHTS["0.2.4"];
+  return VERSION_HIGHLIGHTS["0.2.5"];
 }

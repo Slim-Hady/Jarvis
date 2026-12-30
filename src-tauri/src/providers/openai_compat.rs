@@ -104,26 +104,50 @@ fn is_non_chat_model(id: &str) -> bool {
         || lower.contains("aqa")
 }
 
-/// Computes the optimal `reasoning_effort`: `"medium"` on Gemini 3.x / 4.x when tools are active
-/// so desktop/vision verification actually thinks before acting (`ADR-AA-03`), `"low"` for quick chat.
-fn preferred_reasoning_effort(base_url: &str, model: &str, has_tools: bool) -> Option<&'static str> {
+/// Computes `reasoning_effort` honoring the user's `thinking_level` (`minimal`/`low`/`medium`/`high`)
+/// for Gemini 3.x / 4.x and reasoning-capable OpenAI-compatible endpoints (`ADR-LV-09`).
+fn preferred_reasoning_effort(
+    base_url: &str,
+    model: &str,
+    has_tools: bool,
+    thinking_level: Option<&str>,
+) -> Option<&'static str> {
     let lower_base = base_url.to_ascii_lowercase();
     let lower_model = model.to_ascii_lowercase();
+    let user_level = thinking_level
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
 
     if lower_base.contains("groq.com")
         && (lower_model.contains("qwen3")
             || lower_model.contains("qwen-qwq")
             || lower_model.contains("deepseek-r1"))
     {
-        return Some("none");
+        return match user_level.as_str() {
+            "medium" => Some("medium"),
+            "high" => Some("high"),
+            "low" => Some("low"),
+            _ => Some("none"),
+        };
     }
 
     if lower_base.contains("generativelanguage.googleapis.com") {
         if lower_model.contains("2.5-flash") {
-            return Some("none");
+            return match user_level.as_str() {
+                "medium" => Some("medium"),
+                "high" => Some("high"),
+                "low" => Some("low"),
+                _ => Some("none"),
+            };
         }
         if lower_model.contains("gemini-3") || lower_model.contains("gemini-4") {
-            return Some(if has_tools { "medium" } else { "low" });
+            return match user_level.as_str() {
+                "minimal" => Some("low"),
+                "low" => Some("low"),
+                "medium" => Some("medium"),
+                "high" => Some("high"),
+                _ => Some(if has_tools { "medium" } else { "low" }),
+            };
         }
     }
 
@@ -216,9 +240,16 @@ pub async fn run_chat_completion(
         .iter()
         .map(|m| json!({ "role": m.role, "content": m.content }))
         .collect();
-    let res =
-        run_chat_completion_with_tools(base_url, api_key, model, &raw_msgs, None, provider_label)
-            .await?;
+    let res = run_chat_completion_with_tools(
+        base_url,
+        api_key,
+        model,
+        &raw_msgs,
+        None,
+        None,
+        provider_label,
+    )
+    .await?;
     Ok(res.text)
 }
 
@@ -229,6 +260,7 @@ pub async fn run_chat_completion_with_tools(
     model: &str,
     messages: &[Value],
     tools: Option<&[Value]>,
+    thinking_level: Option<&str>,
     provider_label: &str,
 ) -> Result<ChatCompletionReply, String> {
     let base = validate_base_url(base_url)?;
@@ -242,7 +274,7 @@ pub async fn run_chat_completion_with_tools(
     let url = format!("{base}/chat/completions");
     let client = shared_http_client();
     let sent_tools = tools.map(|t| !t.is_empty()).unwrap_or(false);
-    let effort = preferred_reasoning_effort(&base, trimmed_model, sent_tools);
+    let effort = preferred_reasoning_effort(&base, trimmed_model, sent_tools, thinking_level);
 
     let mut payload_obj = json!({
         "model": trimmed_model,

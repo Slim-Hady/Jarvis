@@ -95,6 +95,13 @@ All design decisions agreed for the `voice-pipeline` module (`src-tauri/src/audi
   - Auto-purge abandoned `*.part` temp files before downloading so failed/interrupted runs never waste disk space.
 - **Why:** Cuts first-run download size by >94% (~360 MB → ~12–22 MB) while keeping 100% offline mode one click away in Settings → Voice & Audio.
 
+## ADR-VP-14: Dynamic System-Default Input, Wake Word On by Default & Silence Energy Gate
+- **Decision:**
+  1. Default `input_device = ""` to follow the OS default input device dynamically (`parec` without `--device` on Linux PipeWire/PulseAudio, WASAPI `eCapture/eConsole` on Windows), surface the active OS device name in `AppSnapshot.default_input_device`, and auto-fallback if a previously pinned hardware ID is unplugged.
+  2. Default `wake_word_enabled = true` (auto-starting immediately once the ~12 MB wake pack is present, while staying cleanly toggleable Off anytime).
+  3. Gate OpenWakeWord ONNX inference with a sensitive silence energy floor (`rms < 0.0018` for `1.6 s`) so quiet-room standby CPU drops from ~3.3% to `< 0.5%` with zero wake-latency penalty.
+- **Why:** Users expect Jarvis to immediately follow the mic/headset selected in OS Sound Settings, wake up out of the box without hunting for a hidden toggle, and stay near 0% CPU while silent.
+
 ## ADR-VP-12: Cross-Platform Piper & Sherpa Runtime Auto-Download & Windows `tar.exe`
 - **Decision:** Extend `downloader.rs` to install Piper Windows x64 (`piper_windows_amd64.zip` -> `voices/piper/piper.exe`) and Sherpa-ONNX Windows x64 shared runtime (`sherpa-onnx-v1.12.23-win-x64-shared-no-tts.tar.bz2`, `lib/sherpa-onnx-c-api.dll` + `lib/onnxruntime.dll`) alongside the existing Linux packages. On Windows invoke `%SystemRoot%\System32\tar.exe` (bsdtar) with `-xf` for `.zip` and `-xjf` for `.tar.bz2` (fallback to PowerShell `Expand-Archive` for `.zip`), always with `CREATE_NO_WINDOW`.
 - **Why:** Windows 10/11 `tar.exe` is libarchive/bsdtar which handles both `.zip` and `.tar.bz2`, whereas a developer's Git-for-Windows GNU `tar` earlier in PATH cannot read `.zip`. Using the absolute `System32\tar.exe` path guarantees consistent extraction. Preloading `onnxruntime.dll` by full path and adding its directory via `AddDllDirectory` resolves sibling DLL imports without mutating global `PATH`.

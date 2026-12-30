@@ -1498,6 +1498,7 @@ pub async fn run_provider_agent_step(
         &profile.model,
         &full_msgs,
         Some(tools),
+        Some(cfg.thinking_level.as_str()),
         &profile.name,
     )
     .await?;

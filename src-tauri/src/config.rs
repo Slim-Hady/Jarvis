@@ -23,6 +23,11 @@ use crate::shortcuts::{
 
 pub const DEFAULT_VOICE_ID: &str = "en_US-ryan-medium";
 pub const DEFAULT_LIVE_VOICE_NAME: &str = "Fola";
+pub const DEFAULT_THINKING_LEVEL: &str = "low";
+
+fn default_thinking_level() -> String {
+    DEFAULT_THINKING_LEVEL.to_string()
+}
 pub const DEFAULT_AWAKE_REMINDER_MINUTES: u32 = 30;
 pub const ORB_SIZE_DEFAULT: u32 = 220;
 pub const ORB_SIZE_MIN: u32 = 120;
@@ -109,6 +114,9 @@ pub struct AppConfig {
     /// Last app version whose post-update "What's New" modal the user dismissed (`ADR-UI-09`).
     #[serde(default)]
     pub last_seen_version: String,
+    /// User-selected model thinking level (`"minimal"` | `"low"` | `"medium"` | `"high"`, default `"low"`).
+    #[serde(default = "default_thinking_level")]
+    pub thinking_level: String,
     /// Legacy compatibility fields (migrated into `providers` automatically if present).
     #[serde(default, skip_serializing)]
     pub active_provider: Option<ProviderKind>,
@@ -131,7 +139,7 @@ impl Default for AppConfig {
             wake_phrase: "HEY JARVIS".to_string(),
             user_display_name: "Sir".to_string(),
             greeting_template: "Hey, {user}, how are you doing?".to_string(),
-            wake_word_enabled: false,
+            wake_word_enabled: true,
             run_in_background: true,
             start_on_login: false,
             push_to_talk_shortcut: "Alt+Space".to_string(),
@@ -156,6 +164,7 @@ impl Default for AppConfig {
             tts_engine: TtsEngineKind::PiperOffline,
             listen_to_desktop_audio: false,
             last_seen_version: String::new(),
+            thinking_level: DEFAULT_THINKING_LEVEL.to_string(),
             active_provider: None,
             opencode_model: None,
             groq_model: None,
@@ -316,6 +325,13 @@ impl AppConfig {
         if self.live_voice_name.is_empty() {
             self.live_voice_name = DEFAULT_LIVE_VOICE_NAME.to_string();
         }
+        self.thinking_level = match self.thinking_level.trim().to_ascii_lowercase().as_str() {
+            "minimal" => "minimal".to_string(),
+            "low" => "low".to_string(),
+            "medium" => "medium".to_string(),
+            "high" => "high".to_string(),
+            _ => DEFAULT_THINKING_LEVEL.to_string(),
+        };
 
         // One-time migration from legacy flat provider fields if present on disk.
         if self.providers.is_empty() {
@@ -453,6 +469,9 @@ impl AppConfig {
         if let Some(v) = patch.last_seen_version {
             self.last_seen_version = v.trim().to_string();
         }
+        if let Some(v) = patch.thinking_level {
+            self.thinking_level = v;
+        }
         if let Some(v) = patch.shortcuts {
             self.shortcuts = v;
         } else if self.assistant_name.trim() != old_assistant.trim() {
@@ -499,6 +518,7 @@ pub struct ConfigPatch {
     pub tts_engine: Option<TtsEngineKind>,
     pub listen_to_desktop_audio: Option<bool>,
     pub last_seen_version: Option<String>,
+    pub thinking_level: Option<String>,
 }
 
 /// Canonical folder layout under `~/.local/share/jarvis/` (Linux) or `%APPDATA%/jarvis/` (Windows).
@@ -830,7 +850,8 @@ mod tests {
             "I am here with you, Sir."
         );
         assert_eq!(loaded.config.turn_off_phrase(), "JARVIS TURN OFF");
-        assert!(!loaded.config.wake_word_enabled);
+        assert!(loaded.config.wake_word_enabled);
+        assert_eq!(loaded.config.thinking_level, "low");
         assert!(!loaded.config.floating_orb_enabled);
 
         let mut updated = loaded.config.clone();

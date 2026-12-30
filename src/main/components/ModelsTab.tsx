@@ -537,6 +537,33 @@ export function ModelsTab({
           </div>
         </div>
 
+        {/* Thinking level selector — controls Gemini Live & REST reasoning effort (`ADR-LV-09`) */}
+        <div className="setting-row" style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+          <div className="setting-info">
+            <label htmlFor="thinking-level-select">Model thinking level</label>
+            <span>
+              Balances response speed vs deep reasoning for Gemini Live and reasoning-capable models.
+            </span>
+          </div>
+          <select
+            id="thinking-level-select"
+            className="select"
+            value={snapshot.config.thinking_level || "low"}
+            disabled={saving}
+            onChange={(e) =>
+              onApplyPatch(
+                { thinking_level: e.target.value },
+                `Thinking level set to ${e.target.value.toUpperCase()} (applies on next turn / Live reconnect).`
+              )
+            }
+          >
+            <option value="minimal">Minimal (Fastest voice · ~250ms)</option>
+            <option value="low">Low (Fast &amp; smart · Default)</option>
+            <option value="medium">Medium (Deeper reasoning)</option>
+            <option value="high">High (Maximum thinking)</option>
+          </select>
+        </div>
+
         {/* Live Test Connection Progress & Result — Always Visible Inline */}
         {testingId !== null && (
           <div className="test-result-box testing">

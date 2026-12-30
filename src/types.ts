@@ -132,6 +132,7 @@ export interface AppConfig {
   tts_engine: TtsEngineKind;
   listen_to_desktop_audio: boolean;
   last_seen_version: string;
+  thinking_level: string;
 }
 
 export interface OrbGeometry {
@@ -252,6 +253,7 @@ export interface AppSnapshot {
   tts_ready: boolean;
   kws_ready: boolean;
   input_devices: InputDevice[];
+  default_input_device: string | null;
   configured_provider_keys: string[];
   browser_bridge: BrowserBridgeStatus;
   computer_control: ComputerControlStatus;

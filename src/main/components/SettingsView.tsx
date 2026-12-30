@@ -445,7 +445,9 @@ export function SettingsView({
             <div className="setting-row">
               <div className="setting-info">
                 <label htmlFor="mic-select">Input microphone</label>
-                <span>Choose which microphone listens for your voice.</span>
+                <span>
+                  Default automatically follows whatever mic, headset, or input you set in your OS Sound Settings. Pick a device below to override.
+                </span>
               </div>
               <select
                 id="mic-select"
@@ -456,11 +458,16 @@ export function SettingsView({
                     { input_device: e.target.value },
                     e.target.value
                       ? "Switched input microphone."
-                      : "Using system default microphone."
+                      : "Following your OS default input device."
                   )
                 }
               >
-                <option value="">System Default</option>
+                <option value="">
+                  Follow System Default
+                  {snapshot.default_input_device
+                    ? ` (${snapshot.default_input_device})`
+                    : ""}
+                </option>
                 {snapshot.input_devices.map((dev) => (
                   <option key={dev.id} value={dev.id}>
                     {dev.name}

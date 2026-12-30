@@ -29,6 +29,10 @@ const EMB_DIM: usize = 96;
 const EMB_WINDOW_FRAMES: usize = 16;
 const DEFAULT_THRESHOLD: f32 = 0.22;
 const COOLDOWN_STEPS: u32 = 16; // ~1.3s refractory period after a match
+/// Sensitive silence floor in int16 scale (~0.0017 normalized — catches soft whispers).
+const SILENCE_RMS_INT16: f32 = 55.0;
+/// Run full ONNX pipeline for 25 trailing silent steps (~2.0 s) after speech before sleeping (`ADR-VP-14`).
+const SILENCE_HANGOVER_STEPS: u32 = 25;
 
 static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
 
@@ -176,6 +180,7 @@ pub struct OpenWakeWordEngine {
     embeddings: VecDeque<[f32; EMB_DIM]>,
     cooldown: u32,
     threshold: f32,
+    silent_steps: u32,
 }
 
 impl OpenWakeWordEngine {
@@ -205,10 +210,31 @@ impl OpenWakeWordEngine {
             embeddings: VecDeque::with_capacity(32),
             cooldown: 0,
             threshold: DEFAULT_THRESHOLD,
+            silent_steps: 0,
         })
     }
 
     fn process_step(&mut self, step: &[f32]) -> Result<bool, String> {
+        // Siri-style silence energy gate (`ADR-VP-14`):
+        // Once all rolling buffers are primed and the room has been silent for >2.0 s,
+        // skip the 3 ONNX neural networks until any sound rises above `SILENCE_RMS_INT16`.
+        let mean_sq: f32 = step.iter().map(|&v| v * v).sum::<f32>() / (step.len().max(1) as f32);
+        let rms = mean_sq.sqrt();
+        if rms < SILENCE_RMS_INT16 {
+            self.silent_steps = self.silent_steps.saturating_add(1);
+            if self.silent_steps > SILENCE_HANGOVER_STEPS
+                && self.embeddings.len() >= EMB_WINDOW_FRAMES
+            {
+                self.pcm_context
+                    .copy_from_slice(&step[STEP_SAMPLES - MEL_CONTEXT_SAMPLES..]);
+                if self.cooldown > 0 {
+                    self.cooldown -= 1;
+                }
+                return Ok(false);
+            }
+        } else {
+            self.silent_steps = 0;
+        }
         // 1. Build 1760-sample window (480 overlap + 1280 new samples) in int16 scale.
         let mut window = Vec::with_capacity(MEL_CONTEXT_SAMPLES + STEP_SAMPLES);
         window.extend_from_slice(&self.pcm_context);
@@ -328,6 +354,7 @@ impl WakeWordEngine for OpenWakeWordEngine {
         self.mel_frames_since_emb = 0;
         self.embeddings.clear();
         self.cooldown = 0;
+        self.silent_steps = 0;
     }
 
     fn accept_samples(&mut self, samples: &[f32]) -> Result<bool, String> {

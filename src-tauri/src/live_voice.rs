@@ -448,6 +448,12 @@ pub fn build_live_setup_payload(
     } else {
         cfg.live_voice_name.trim()
     };
+    let thinking_level = match cfg.thinking_level.trim().to_ascii_lowercase().as_str() {
+        "minimal" => "MINIMAL",
+        "medium" => "MEDIUM",
+        "high" => "HIGH",
+        _ => "LOW",
+    };
 
     let func_decls = build_live_function_declarations();
 
@@ -464,7 +470,7 @@ pub fn build_live_setup_payload(
                     }
                 },
                 "thinkingConfig": {
-                    "thinkingLevel": "LOW"
+                    "thinkingLevel": thinking_level
                 }
             },
             "inputAudioTranscription": {},
@@ -692,13 +698,24 @@ impl Drop for SessionCleanupGuard {
     }
 }
 
+fn is_fatal_live_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("1007")
+        || lower.contains("1008")
+        || lower.contains("api key")
+        || lower.contains("permission_denied")
+        || lower.contains("invalid argument")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_live_ws_session(
     app: AppHandle,
     session_id: u64,
     api_key: String,
     cfg: AppConfig,
-    workspace: WorkspaceDetail,
+    mut workspace: WorkspaceDetail,
     desktop: DesktopContext,
     mut cmd_rx: mpsc::Receiver<OutboundCmd>,
     cmd_tx: mpsc::Sender<OutboundCmd>,
@@ -714,77 +731,103 @@ async fn run_live_ws_session(
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let url = format!("{BIDI_WS_BASE}?key={}", api_key.trim());
-    info!(
-        target: "jarvis::live",
-        model = GEMINI_LIVE_MODEL,
-        voice = %cfg.live_voice_name,
-        screen_vision = cfg.live_screen_vision,
-        "connecting to Gemini Live v1beta BidiGenerateContent"
-    );
+    let mut consecutive_failures: u8 = 0;
+    let mut has_greeted = false;
 
-    let ws_stream = match tokio::time::timeout(
-        Duration::from_secs(15),
-        tokio_tungstenite::connect_async(&url),
-    )
-    .await
-    {
-        Ok(Ok((stream, _resp))) => stream,
-        Ok(Err(err)) => {
-            let safe_err = sanitize_ws_error(&err.to_string());
-            warn!(target: "jarvis::live", error = %safe_err, "Gemini Live WebSocket connect failed");
-            fail_live_session(
-                &app,
-                &connected_flag,
-                &stop_flag,
-                format!("Gemini Live connection failed: {safe_err}"),
-            );
-            return;
+    'reconnect: loop {
+        if stop_flag.load(Ordering::SeqCst) {
+            break 'reconnect;
         }
-        Err(_) => {
-            fail_live_session(
-                &app,
-                &connected_flag,
-                &stop_flag,
-                "Gemini Live connection timed out after 15 seconds.".to_string(),
-            );
-            return;
+
+        // Refresh latest config + workspace history before each reconnect so context stays intact (`ADR-LV-09`).
+        let live_cfg = app.state::<AppRuntime>().config_snapshot();
+        if has_greeted {
+            if let Ok(fresh_ws) = app
+                .state::<AppRuntime>()
+                .workspaces()
+                .get_workspace(&live_cfg.active_workspace_id)
+            {
+                workspace = fresh_ws;
+            }
         }
-    };
+        let active_cfg = if has_greeted { live_cfg } else { cfg.clone() };
 
-    let (mut ws_write, mut ws_read) = ws_stream.split();
-
-    // 1. Send initial BidiGenerateContentSetup message.
-    let setup_payload = build_live_setup_payload(&cfg, &workspace, &desktop);
-    if let Err(err) = ws_write
-        .send(Message::Text(setup_payload.to_string().into()))
-        .await
-    {
-        let safe_err = sanitize_ws_error(&err.to_string());
-        fail_live_session(
-            &app,
-            &connected_flag,
-            &stop_flag,
-            format!("Gemini Live setup send failed: {safe_err}"),
+        info!(
+            target: "jarvis::live",
+            model = GEMINI_LIVE_MODEL,
+            voice = %active_cfg.live_voice_name,
+            thinking = %active_cfg.thinking_level,
+            reconnect = has_greeted,
+            "connecting to Gemini Live v1beta BidiGenerateContent"
         );
-        return;
-    }
 
-    // 2. Wait for `setupComplete` before streaming audio/video.
-    let setup_ok = tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(frame) = ws_read.next().await {
-            match frame {
-                Ok(Message::Text(txt)) => {
-                    if let Ok(parsed) = parse_live_server_message(&txt) {
-                        if let Some(err) = parsed.error_message {
-                            return Err(err);
-                        }
-                        if parsed.setup_complete {
-                            return Ok(());
-                        }
-                    }
+        let ws_stream = match tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio_tungstenite::connect_async(&url),
+        )
+        .await
+        {
+            Ok(Ok((stream, _resp))) => stream,
+            Ok(Err(err)) => {
+                let safe_err = sanitize_ws_error(&err.to_string());
+                warn!(target: "jarvis::live", error = %safe_err, "Gemini Live WebSocket connect failed");
+                if is_fatal_live_error(&safe_err) || consecutive_failures >= 2 {
+                    fail_live_session(
+                        &app,
+                        &connected_flag,
+                        &stop_flag,
+                        format!("Gemini Live connection failed: {safe_err}"),
+                    );
+                    break 'reconnect;
                 }
-                Ok(Message::Binary(bin)) => {
-                    if let Ok(txt) = String::from_utf8(bin.to_vec()) {
+                consecutive_failures += 1;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue 'reconnect;
+            }
+            Err(_) => {
+                if consecutive_failures >= 2 {
+                    fail_live_session(
+                        &app,
+                        &connected_flag,
+                        &stop_flag,
+                        "Gemini Live connection timed out after 15 seconds.".to_string(),
+                    );
+                    break 'reconnect;
+                }
+                consecutive_failures += 1;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue 'reconnect;
+            }
+        };
+
+        let (mut ws_write, mut ws_read) = ws_stream.split();
+
+        // 1. Send initial BidiGenerateContentSetup message.
+        let setup_payload = build_live_setup_payload(&active_cfg, &workspace, &desktop);
+        if let Err(err) = ws_write
+            .send(Message::Text(setup_payload.to_string().into()))
+            .await
+        {
+            let safe_err = sanitize_ws_error(&err.to_string());
+            if consecutive_failures >= 2 {
+                fail_live_session(
+                    &app,
+                    &connected_flag,
+                    &stop_flag,
+                    format!("Gemini Live setup send failed: {safe_err}"),
+                );
+                break 'reconnect;
+            }
+            consecutive_failures += 1;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            continue 'reconnect;
+        }
+
+        // 2. Wait for `setupComplete` before streaming audio/video.
+        let setup_ok = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(frame) = ws_read.next().await {
+                match frame {
+                    Ok(Message::Text(txt)) => {
                         if let Ok(parsed) = parse_live_server_message(&txt) {
                             if let Some(err) = parsed.error_message {
                                 return Err(err);
@@ -794,246 +837,290 @@ async fn run_live_ws_session(
                             }
                         }
                     }
+                    Ok(Message::Binary(bin)) => {
+                        if let Ok(txt) = String::from_utf8(bin.to_vec()) {
+                            if let Ok(parsed) = parse_live_server_message(&txt) {
+                                if let Some(err) = parsed.error_message {
+                                    return Err(err);
+                                }
+                                if parsed.setup_complete {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                    Ok(Message::Close(frame)) => {
+                        let reason = frame
+                            .map(|f| format!("code {}: {}", f.code, f.reason))
+                            .unwrap_or_else(|| "closed by server".to_string());
+                        return Err(format!("Gemini Live rejected setup ({reason})"));
+                    }
+                    Err(e) => return Err(sanitize_ws_error(&e.to_string())),
+                    _ => {}
                 }
-                Ok(Message::Close(frame)) => {
-                    let reason = frame
-                        .map(|f| format!("code {}: {}", f.code, f.reason))
-                        .unwrap_or_else(|| "closed by server".to_string());
-                    return Err(format!("Gemini Live rejected setup ({reason})"));
-                }
-                Err(e) => return Err(sanitize_ws_error(&e.to_string())),
-                _ => {}
             }
-        }
-        Err("Gemini Live socket closed before setupComplete.".to_string())
-    })
-    .await;
-
-    match setup_ok {
-        Ok(Ok(())) => {
-            connected_flag.store(true, Ordering::SeqCst);
-            info!(
-                target: "jarvis::live",
-                voice = %cfg.live_voice_name,
-                "Gemini Live session ready (streaming 16 kHz in / 24 kHz out)"
-            );
-            let _ = app.emit(
-                LIVE_STATUS_EVENT,
-                LiveVoiceStatus {
-                    connected: true,
-                    model: "gemini-live-1".to_string(),
-                    voice: cfg.live_voice_name.clone(),
-                    screen_vision: screen_vision_flag.load(Ordering::SeqCst),
-                    detail: if screen_vision_flag.load(Ordering::SeqCst) {
-                        "Live voice + Smart Screen Eyes active".to_string()
-                    } else {
-                        "Live voice active".to_string()
-                    },
-                },
-            );
-        }
-        Ok(Err(err)) => {
-            fail_live_session(&app, &connected_flag, &stop_flag, err);
-            return;
-        }
-        Err(_) => {
-            fail_live_session(
-                &app,
-                &connected_flag,
-                &stop_flag,
-                "Timed out waiting for Gemini Live setupComplete.".to_string(),
-            );
-            return;
-        }
-    }
-
-    // 3. Greet the user naturally in English (or the workspace's explicit target language)
-    //    so earlier multilingual history never locks Jarvis into another language on wake (`ADR-LV-07`).
-    let user_name = {
-        let u = cfg.user_display_name.trim();
-        if u.is_empty() { "Sir" } else { u }
-    };
-    let greet_lang = match workspace.meta.language.trim().to_ascii_lowercase().as_str() {
-        "de" | "german" => "German or English",
-        "ar" | "arabic" => "Arabic",
-        _ => "English",
-    };
-    let greet_msg = json!({
-        "realtimeInput": {
-            "text": format!("Greet {user_name} naturally in {greet_lang} in 3 to 5 short words (like 'Hey {user_name}, ready.') and wait for their request.")
-        }
-    });
-    let _ = ws_write
-        .send(Message::Text(greet_msg.to_string().into()))
+            Err("Gemini Live socket closed before setupComplete.".to_string())
+        })
         .await;
 
-    // 4. Main full-duplex event loop.
-    let mut current_user_transcript = String::new();
-    let mut last_user_transcript = String::new();
-    let mut current_model_transcript = String::new();
-    let turn_tool_summaries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let tab_guard = Arc::new(Mutex::new(TabSpamGuard::new()));
-    let mut spoke_this_turn = false;
-    let mut triggered_shortcut_this_turn = false;
-    let mut drain_poll = tokio::time::interval(Duration::from_millis(120));
-    drain_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut waiting_playback_drain = false;
-
-    loop {
-        if stop_flag.load(Ordering::SeqCst) {
-            break;
+        match setup_ok {
+            Ok(Ok(())) => {
+                connected_flag.store(true, Ordering::SeqCst);
+                info!(
+                    target: "jarvis::live",
+                    voice = %active_cfg.live_voice_name,
+                    "Gemini Live session ready (streaming 16 kHz in / 24 kHz out)"
+                );
+                let _ = app.emit(
+                    LIVE_STATUS_EVENT,
+                    LiveVoiceStatus {
+                        connected: true,
+                        model: "gemini-live-1".to_string(),
+                        voice: active_cfg.live_voice_name.clone(),
+                        screen_vision: screen_vision_flag.load(Ordering::SeqCst),
+                        detail: if screen_vision_flag.load(Ordering::SeqCst) {
+                            "Live voice + Smart Screen Eyes active".to_string()
+                        } else {
+                            "Live voice active".to_string()
+                        },
+                    },
+                );
+            }
+            Ok(Err(err)) => {
+                if is_fatal_live_error(&err) || consecutive_failures >= 2 {
+                    fail_live_session(&app, &connected_flag, &stop_flag, err);
+                    break 'reconnect;
+                }
+                consecutive_failures += 1;
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                continue 'reconnect;
+            }
+            Err(_) => {
+                if consecutive_failures >= 2 {
+                    fail_live_session(
+                        &app,
+                        &connected_flag,
+                        &stop_flag,
+                        "Timed out waiting for Gemini Live setupComplete.".to_string(),
+                    );
+                    break 'reconnect;
+                }
+                consecutive_failures += 1;
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                continue 'reconnect;
+            }
         }
 
-        tokio::select! {
-            _ = drain_poll.tick(), if waiting_playback_drain => {
-                if !audio_out.is_actively_draining() {
-                    waiting_playback_drain = false;
-                    let rt = app.state::<AppRuntime>();
-                    if matches!(rt.state_snapshot(), AssistantState::Speaking { .. }) {
-                        rt.dispatch(&app, FsmEvent::SpeechFinished { dismiss_to_sleep: false });
-                    }
+        let connected_at = std::time::Instant::now();
+
+        // 3. Greet the user naturally ONCE on initial wake (never re-greet on silent background reconnects!).
+        if !has_greeted {
+            has_greeted = true;
+            let user_name = {
+                let u = active_cfg.user_display_name.trim();
+                if u.is_empty() { "Sir" } else { u }
+            };
+            let greet_lang = match workspace.meta.language.trim().to_ascii_lowercase().as_str() {
+                "de" | "german" => "German or English",
+                "ar" | "arabic" => "Arabic",
+                _ => "English",
+            };
+            let greet_msg = json!({
+                "realtimeInput": {
+                    "text": format!("Greet {user_name} naturally in {greet_lang} in 3 to 5 short words (like 'Hey {user_name}, ready.') and wait for their request.")
                 }
+            });
+            let _ = ws_write
+                .send(Message::Text(greet_msg.to_string().into()))
+                .await;
+        }
+
+        // 4. Main full-duplex event loop.
+        let mut current_user_transcript = String::new();
+        let mut last_user_transcript = String::new();
+        let mut current_model_transcript = String::new();
+        let turn_tool_summaries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let tab_guard = Arc::new(Mutex::new(TabSpamGuard::new()));
+        let mut spoke_this_turn = false;
+        let mut triggered_shortcut_this_turn = false;
+        let mut drain_poll = tokio::time::interval(Duration::from_millis(120));
+        drain_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut waiting_playback_drain = false;
+        let mut should_reconnect = false;
+        let mut reconnect_reason = String::new();
+
+        loop {
+            if stop_flag.load(Ordering::SeqCst) {
+                break;
             }
 
-            maybe_cmd = cmd_rx.recv() => {
-                let Some(cmd) = maybe_cmd else { break };
-                match cmd {
-                    OutboundCmd::AudioPcm16(pcm) => {
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
-                        let frame = json!({
-                            "realtimeInput": {
-                                "audio": {
-                                    "data": b64,
-                                    "mimeType": "audio/pcm;rate=16000"
+            tokio::select! {
+                _ = drain_poll.tick(), if waiting_playback_drain => {
+                    if !audio_out.is_actively_draining() {
+                        waiting_playback_drain = false;
+                        let rt = app.state::<AppRuntime>();
+                        if matches!(rt.state_snapshot(), AssistantState::Speaking { .. }) {
+                            rt.dispatch(&app, FsmEvent::SpeechFinished { dismiss_to_sleep: false });
+                        }
+                    }
+                }
+
+                maybe_cmd = cmd_rx.recv() => {
+                    let Some(cmd) = maybe_cmd else { break };
+                    match cmd {
+                        OutboundCmd::AudioPcm16(pcm) => {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
+                            let frame = json!({
+                                "realtimeInput": {
+                                    "audio": {
+                                        "data": b64,
+                                        "mimeType": "audio/pcm;rate=16000"
+                                    }
                                 }
+                            });
+                            if let Err(e) = ws_write.send(Message::Text(frame.to_string().into())).await {
+                                let safe_err = sanitize_ws_error(&e.to_string());
+                                warn!(target: "jarvis::live", error = %safe_err, "audio send failed; will reconnect");
+                                should_reconnect = true;
+                                reconnect_reason = safe_err;
+                                break;
                             }
-                        });
-                        if let Err(e) = ws_write.send(Message::Text(frame.to_string().into())).await {
-                            let safe_err = sanitize_ws_error(&e.to_string());
-                            warn!(target: "jarvis::live", error = %safe_err, "audio send failed");
-                            break;
                         }
-                    }
-                    OutboundCmd::VideoJpeg(jpeg) => {
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
-                        let frame = json!({
-                            "realtimeInput": {
-                                "video": {
-                                    "data": b64,
-                                    "mimeType": "image/jpeg"
+                        OutboundCmd::VideoJpeg(jpeg) => {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+                            let frame = json!({
+                                "realtimeInput": {
+                                    "video": {
+                                        "data": b64,
+                                        "mimeType": "image/jpeg"
+                                    }
                                 }
+                            });
+                            if let Err(e) = ws_write.send(Message::Text(frame.to_string().into())).await {
+                                let safe_err = sanitize_ws_error(&e.to_string());
+                                warn!(target: "jarvis::live", error = %safe_err, "video frame send failed; will reconnect");
+                                should_reconnect = true;
+                                reconnect_reason = safe_err;
+                                break;
                             }
-                        });
-                        if let Err(e) = ws_write.send(Message::Text(frame.to_string().into())).await {
-                            let safe_err = sanitize_ws_error(&e.to_string());
-                            warn!(target: "jarvis::live", error = %safe_err, "video frame send failed");
+                        }
+                        OutboundCmd::Text(text) => {
+                            let frame = json!({
+                                "realtimeInput": {
+                                    "text": text
+                                }
+                            });
+                            if let Err(e) = ws_write.send(Message::Text(frame.to_string().into())).await {
+                                let safe_err = sanitize_ws_error(&e.to_string());
+                                warn!(target: "jarvis::live", error = %safe_err, "text send failed; will reconnect");
+                                should_reconnect = true;
+                                reconnect_reason = safe_err;
+                                break;
+                            }
+                        }
+                        OutboundCmd::ToolResponse { id, name, result } => {
+                            let response_obj = match result {
+                                Ok(output) => json!({ "result": output }),
+                                Err(error) => json!({ "error": error }),
+                            };
+                            let frame = json!({
+                                "toolResponse": {
+                                    "functionResponses": [{
+                                        "id": id,
+                                        "name": name,
+                                        "response": response_obj
+                                    }]
+                                }
+                            });
+                            if let Err(e) = ws_write.send(Message::Text(frame.to_string().into())).await {
+                                let safe_err = sanitize_ws_error(&e.to_string());
+                                warn!(target: "jarvis::live", error = %safe_err, "toolResponse send failed; will reconnect");
+                                should_reconnect = true;
+                                reconnect_reason = safe_err;
+                                break;
+                            }
+                        }
+                        OutboundCmd::Shutdown => {
+                            let _ = ws_write.send(Message::Close(None)).await;
                             break;
                         }
                     }
-                    OutboundCmd::Text(text) => {
-                        let frame = json!({
-                            "realtimeInput": {
-                                "text": text
-                            }
-                        });
-                        if let Err(e) = ws_write.send(Message::Text(frame.to_string().into())).await {
-                            let safe_err = sanitize_ws_error(&e.to_string());
-                            warn!(target: "jarvis::live", error = %safe_err, "text send failed");
-                            break;
+                }
+
+                maybe_msg = ws_read.next() => {
+                    let Some(frame) = maybe_msg else {
+                        if !stop_flag.load(Ordering::SeqCst) {
+                            warn!(target: "jarvis::live", "Gemini Live WebSocket ended; auto-reconnecting cleanly");
+                            should_reconnect = true;
+                            reconnect_reason = "socket closed by server".to_string();
                         }
-                    }
-                    OutboundCmd::ToolResponse { id, name, result } => {
-                        let response_obj = match result {
-                            Ok(output) => json!({ "result": output }),
-                            Err(error) => json!({ "error": error }),
-                        };
-                        let frame = json!({
-                            "toolResponse": {
-                                "functionResponses": [{
-                                    "id": id,
-                                    "name": name,
-                                    "response": response_obj
-                                }]
-                            }
-                        });
-                        if let Err(e) = ws_write.send(Message::Text(frame.to_string().into())).await {
-                            let safe_err = sanitize_ws_error(&e.to_string());
-                            warn!(target: "jarvis::live", error = %safe_err, "toolResponse send failed");
-                            break;
-                        }
-                    }
-                    OutboundCmd::Shutdown => {
-                        let _ = ws_write.send(Message::Close(None)).await;
                         break;
-                    }
-                }
-            }
+                    };
 
-            maybe_msg = ws_read.next() => {
-                let Some(frame) = maybe_msg else {
-                    if !stop_flag.load(Ordering::SeqCst) {
-                        warn!(target: "jarvis::live", "Gemini Live WebSocket closed by server");
-                        fail_live_session(
-                            &app,
-                            &connected_flag,
-                            &stop_flag,
-                            "Gemini Live disconnected. Click the core or say Hey Jarvis to reconnect.".to_string(),
-                        );
-                    }
-                    break;
-                };
+                    let raw_text = match frame {
+                        Ok(Message::Text(t)) => t.to_string(),
+                        Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
+                            Ok(s) => s,
+                            Err(_) => continue,
+                        },
+                        Ok(Message::Ping(p)) => {
+                            let _ = ws_write.send(Message::Pong(p)).await;
+                            continue;
+                        }
+                        Ok(Message::Close(cf)) => {
+                            if !stop_flag.load(Ordering::SeqCst) {
+                                let code = cf.as_ref().map(|f| u16::from(f.code)).unwrap_or(1000);
+                                let reason = cf
+                                    .map(|f| format!("code {}: {}", f.code, f.reason))
+                                    .unwrap_or_else(|| "connection closed".to_string());
+                                if is_fatal_live_error(&reason) {
+                                    fail_live_session(
+                                        &app,
+                                        &connected_flag,
+                                        &stop_flag,
+                                        format!("Gemini Live disconnected ({reason})."),
+                                    );
+                                } else {
+                                    warn!(target: "jarvis::live", code, reason = %reason, "Gemini Live socket closed; auto-reconnecting cleanly");
+                                    should_reconnect = true;
+                                    reconnect_reason = reason;
+                                }
+                            }
+                            break;
+                        }
+                        Err(e) => {
+                            if !stop_flag.load(Ordering::SeqCst) {
+                                let safe_err = sanitize_ws_error(&e.to_string());
+                                warn!(target: "jarvis::live", error = %safe_err, "Gemini Live stream blip; auto-reconnecting");
+                                should_reconnect = true;
+                                reconnect_reason = safe_err;
+                            }
+                            break;
+                        }
+                        _ => continue,
+                    };
 
-                let raw_text = match frame {
-                    Ok(Message::Text(t)) => t.to_string(),
-                    Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
-                        Ok(s) => s,
-                        Err(_) => continue,
-                    },
-                    Ok(Message::Ping(p)) => {
-                        let _ = ws_write.send(Message::Pong(p)).await;
+                    let Ok(parsed) = parse_live_server_message(&raw_text) else {
                         continue;
-                    }
-                    Ok(Message::Close(cf)) => {
-                        if !stop_flag.load(Ordering::SeqCst) {
-                            let reason = cf
-                                .map(|f| format!("code {}: {}", f.code, f.reason))
-                                .unwrap_or_else(|| "connection closed".to_string());
-                            fail_live_session(
-                                &app,
-                                &connected_flag,
-                                &stop_flag,
-                                format!("Gemini Live disconnected ({reason})."),
-                            );
+                    };
+
+                    if let Some(err) = parsed.error_message {
+                        if is_fatal_live_error(&err) {
+                            fail_live_session(&app, &connected_flag, &stop_flag, format!("Gemini Live error: {err}"));
+                        } else {
+                            warn!(target: "jarvis::live", error = %err, "transient Gemini Live error; reconnecting");
+                            should_reconnect = true;
+                            reconnect_reason = err;
                         }
                         break;
                     }
-                    Err(e) => {
-                        if !stop_flag.load(Ordering::SeqCst) {
-                            let safe_err = sanitize_ws_error(&e.to_string());
-                            fail_live_session(
-                                &app,
-                                &connected_flag,
-                                &stop_flag,
-                                format!("Gemini Live stream error: {safe_err}"),
-                            );
-                        }
+
+                    if let Some(left) = parsed.go_away_time_left {
+                        warn!(target: "jarvis::live", time_left = %left, "received GoAway from Gemini Live; reconnecting cleanly");
+                        should_reconnect = true;
+                        reconnect_reason = format!("GoAway ({left})");
                         break;
                     }
-                    _ => continue,
-                };
-
-                let Ok(parsed) = parse_live_server_message(&raw_text) else {
-                    continue;
-                };
-
-                if let Some(err) = parsed.error_message {
-                    fail_live_session(&app, &connected_flag, &stop_flag, format!("Gemini Live error: {err}"));
-                    break;
-                }
-
-                if let Some(left) = parsed.go_away_time_left {
-                    warn!(target: "jarvis::live", time_left = %left, "received GoAway from Gemini Live");
-                }
 
                 // 1. User speech transcription (live HUD + built-in Sleep/Turn Off/HUD shortcuts)
                 if let Some(delta) = parsed.input_transcript {
@@ -1296,6 +1383,40 @@ async fn run_live_ws_session(
                 }
             }
         }
+        }
+
+        // End of inner socket loop — seamlessly reconnect on GoAway / network blip (`ADR-LV-09`).
+        connected_flag.store(false, Ordering::SeqCst);
+        if stop_flag.load(Ordering::SeqCst) || !should_reconnect {
+            break 'reconnect;
+        }
+        if connected_at.elapsed() > Duration::from_secs(20) {
+            consecutive_failures = 0;
+        } else {
+            consecutive_failures += 1;
+        }
+        if consecutive_failures > 3 {
+            warn!(
+                target: "jarvis::live",
+                reason = %reconnect_reason,
+                "Gemini Live reconnect retries exhausted; returning cleanly to standby"
+            );
+            let rt = app.state::<AppRuntime>();
+            rt.dispatch(&app, FsmEvent::Stop);
+            break 'reconnect;
+        }
+
+        let _ = app.emit(
+            LIVE_STATUS_EVENT,
+            LiveVoiceStatus {
+                connected: false,
+                model: "gemini-live-1".to_string(),
+                voice: active_cfg.live_voice_name.clone(),
+                screen_vision: screen_vision_flag.load(Ordering::SeqCst),
+                detail: "Reconnecting Live voice...".to_string(),
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(350)).await;
     }
 
     connected_flag.store(false, Ordering::SeqCst);

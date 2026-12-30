@@ -43,6 +43,8 @@ pub struct AppSnapshot {
     pub tts_ready: bool,
     pub kws_ready: bool,
     pub input_devices: Vec<InputDevice>,
+    /// Friendly name of the currently active OS default input device (`ADR-VP-14`).
+    pub default_input_device: Option<String>,
     /// IDs of provider profiles that currently have an API key saved in the OS Secure Keyring.
     pub configured_provider_keys: Vec<String>,
     /// Live loopback Browser Bridge extension connection status.
@@ -192,6 +194,10 @@ pub async fn download_default_assets(
     })
     .await?;
 
+    if runtime.config_snapshot().wake_word_enabled && !runtime.is_mic_active() {
+        let _ = runtime.set_wake_word_enabled(&app, true);
+    }
+
     Ok(scan_assets(&paths))
 }
 
@@ -209,6 +215,13 @@ pub async fn download_asset_pack(
         let _ = app_for_progress.emit(DOWNLOAD_PROGRESS_EVENT, &progress);
     })
     .await?;
+
+    if matches!(pack, AssetPackKind::WakeLite | AssetPackKind::CustomWake)
+        && runtime.config_snapshot().wake_word_enabled
+        && !runtime.is_mic_active()
+    {
+        let _ = runtime.set_wake_word_enabled(&app, true);
+    }
 
     Ok(scan_assets(&paths))
 }

@@ -160,6 +160,14 @@ pub fn list_input_devices_win() -> Vec<InputDevice> {
     out
 }
 
+/// Returns the friendly name of the currently active Windows default capture device (`ADR-VP-14`).
+pub fn default_input_device_name_win() -> Option<String> {
+    let _com = ComGuard::init_mta().ok()?;
+    let enumerator = create_enumerator().ok()?;
+    let device = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }.ok()?;
+    endpoint_name(&device)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct MixFormat {
     sample_rate: u32,

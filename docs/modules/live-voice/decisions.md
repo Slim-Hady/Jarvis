@@ -33,3 +33,10 @@
 ## ADR-LV-08: Low-Power Adaptive Screen Eyes (Off by Default on Launch, 3s Frame-Diff Gating)
 - **Decision:** Never auto-start continuous screen capture on app launch (`live_screen_vision` always initializes `false` per session until explicitly toggled on in Home HUD), throttle ambient Screen Eyes to `3.0 s` (`960 px` JPEG quality `60`, no coordinate-grid overhead), and drop unchanged frames when 16×16 luma diff is `< 1.5%`.
 - **Why:** Continuous 1.2 s `cosmic-screenshot` + `python3` Pillow spawning drove `xdg-desktop-portal-cosmic` + `cosmic-comp` + Python to ~150% burst CPU and 83°C fan noise while burning ~15k video tokens/min on static screens. On-demand `capture_screen` still captures high-res gridded frames whenever Jarvis needs to see or click.
+
+## ADR-LV-09: Seamless Auto-Reconnect, User-Selectable `thinking_level` & Guaranteed Browser Navigation
+- **Decision:**
+  1. Automatically reconnect Gemini Live up to 3 times on `GoAway` or unexpected socket drops (preserving active workspace context without flashing a red error orb), and sleep cleanly on idle `1000`/`1001` closes instead of entering `Error`.
+  2. Expose `config.thinking_level` (`"minimal"` | `"low"` | `"medium"` | `"high"`, default `"low"`) in Settings → Models and map it to UPPERCASE `thinkingLevel` on `gemini-live-1` and `reasoning_effort` on REST reasoning models.
+  3. In `agent.rs` `BrowserNavigate`, measure screen pixel diff around `Ctrl+L` + typing; if `< 1.2%` changed (e.g., Jarvis window had focus instead of Firefox), automatically fall back to `open_browser_tab` so the target profile/page always opens truthfully.
+- **Why:** Eliminates random red-orb session crashes, prevents false `"Navigated active tab"` reports when Jarvis is focused, and lets users tune speed vs deep reasoning directly.
