@@ -5,9 +5,50 @@
 
 export type ActivationSource = "wake_word" | "push_to_talk" | "preview";
 
-export type ProviderKind = "opencode" | "groq" | "local" | "openai_compatible";
+export type ProviderKind =
+  | "opencode"
+  | "groq"
+  | "gemini"
+  | "local"
+  | "openai_compatible";
 
 export type SttEngineKind = "offline" | "groq_whisper";
+
+export type TtsEngineKind = "piper_offline" | "gemini_tts";
+
+export type AgentAccessMode = "review" | "full";
+
+export type WorkspaceMode = "general" | "tutor" | "project";
+
+export interface WorkspaceMeta {
+  id: string;
+  name: string;
+  goal: string;
+  mode: WorkspaceMode;
+  language: string;
+  updated_at_ms: number;
+}
+
+export interface WorkspaceSummary {
+  meta: WorkspaceMeta;
+  todo_done: number;
+  todo_total: number;
+  message_count: number;
+}
+
+export interface MemoryEntry {
+  role: string;
+  content: string;
+  actions: string[];
+}
+
+export interface WorkspaceDetail {
+  meta: WorkspaceMeta;
+  plan_md: string;
+  history: MemoryEntry[];
+  todo_done: number;
+  todo_total: number;
+}
 
 export interface ProviderProfile {
   id: string;
@@ -81,6 +122,14 @@ export interface AppConfig {
   active_provider_id: string;
   stt_engine: SttEngineKind;
   stt_silence_ms: number;
+  stt_language: string;
+  active_workspace_id: string;
+  speak_workspace_replies: boolean;
+  agent_access_mode: AgentAccessMode;
+  live_voice_enabled: boolean;
+  live_voice_name: string;
+  live_screen_vision: boolean;
+  tts_engine: TtsEngineKind;
 }
 
 export interface OrbGeometry {
@@ -125,6 +174,57 @@ export interface BrowserBridgeStatus {
   browser: string | null;
   port: number;
   extension_dir: string;
+  mode: string;
+  cdp_browser_installed: string | null;
+}
+
+export interface ComputerControlStatus {
+  screen_vision_ready: boolean;
+  os_input_ready: boolean;
+  screen_width: number;
+  screen_height: number;
+  detail: string;
+}
+
+export type JobStatus =
+  | "running"
+  | "waiting_approval"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface JobStep {
+  index: number;
+  label: string;
+  status: string;
+  detail: string;
+  elapsed_ms: number;
+}
+
+export interface PendingApproval {
+  job_id: string;
+  step_index: number;
+  summary: string;
+}
+
+export interface JobSnapshot {
+  id: string;
+  goal: string;
+  status: JobStatus;
+  steps: JobStep[];
+  pending_approval: PendingApproval | null;
+  final_reply: string | null;
+  error: string | null;
+  started_at_ms: number;
+  elapsed_ms: number;
+}
+
+export interface LiveVoiceStatus {
+  connected: boolean;
+  model: string;
+  voice: string;
+  screen_vision: boolean;
+  detail: string;
 }
 
 export interface AppSnapshot {
@@ -138,6 +238,9 @@ export interface AppSnapshot {
   input_devices: InputDevice[];
   configured_provider_keys: string[];
   browser_bridge: BrowserBridgeStatus;
+  computer_control: ComputerControlStatus;
+  active_job: JobSnapshot | null;
+  live_voice: LiveVoiceStatus;
 }
 
 export type AssetFolderKind = "voices" | "models";
@@ -168,6 +271,9 @@ export const CONFIG_UPDATED_EVENT = "config:updated";
 export const DOWNLOAD_PROGRESS_EVENT = "assets:download-progress";
 export const STT_TRANSCRIPT_EVENT = "stt:transcript";
 export const ASSISTANT_ACTIVITY_EVENT = "assistant:activity";
+export const WORKSPACE_UPDATED_EVENT = "workspace:updated";
+export const JOB_UPDATED_EVENT = "job:updated";
+export const LIVE_STATUS_EVENT = "live:status";
 
 export function formatGreetingPreview(
   template: string,

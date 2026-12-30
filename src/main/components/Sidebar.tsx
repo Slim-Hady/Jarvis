@@ -1,9 +1,10 @@
 import { stateDisplayLabel, type AssistantState } from "../../types";
 
-export type NavTab = "home" | "settings";
+export type NavTab = "home" | "workspaces" | "settings";
 
 interface SidebarProps {
   assistantName: string;
+  activeWorkspaceName: string;
   state: AssistantState;
   micActive: boolean;
   activeTab: NavTab;
@@ -14,6 +15,7 @@ interface SidebarProps {
 
 export function Sidebar({
   assistantName,
+  activeWorkspaceName,
   state,
   micActive,
   activeTab,
@@ -72,6 +74,26 @@ export function Sidebar({
 
         <button
           type="button"
+          className={`nav-item ${activeTab === "workspaces" ? "active" : ""}`}
+          onClick={() => onSelectTab("workspaces")}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+          >
+            <path d="M4 5a2 2 0 0 1 2-2h5l2 2h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
+            <line x1="8" y1="11" x2="16" y2="11" />
+            <line x1="8" y1="15" x2="13" y2="15" />
+          </svg>
+          <span>Workspaces</span>
+        </button>
+
+        <button
+          type="button"
           className={`nav-item ${activeTab === "settings" ? "active" : ""}`}
           onClick={() => onSelectTab("settings")}
         >
@@ -91,6 +113,11 @@ export function Sidebar({
       </nav>
 
       <div className="sidebar-footer">
+        <div className="sidebar-ws-pill" title="Active workspace for voice & text">
+          <span>Workspace:</span>
+          <strong>{activeWorkspaceName}</strong>
+        </div>
+
         <div className="sidebar-meta">
           <span className="meta-line">
             <span className={`mini-dot ${micActive ? "on" : ""}`} />

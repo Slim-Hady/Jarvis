@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AgentAccessMode,
   AppConfig,
   AppSnapshot,
   AssetFolderKind,
@@ -10,6 +11,7 @@ import type {
   ProviderProfile,
   ProviderTestResult,
   SttEngineKind,
+  TtsEngineKind,
   VoiceShortcut,
 } from "../../types";
 import { ModelsTab } from "./ModelsTab";
@@ -45,6 +47,7 @@ interface SettingsViewProps {
   onClearConversation: () => void;
   onOpenFolder: (kind: AssetFolderKind) => void;
   onOpenBrowserExtension: () => void;
+  onLaunchJarvisBrowser: () => void;
   onRefreshSnapshot: () => void;
   onQuit: () => void;
 }
@@ -80,6 +83,7 @@ export function SettingsView({
   onClearConversation,
   onOpenFolder,
   onOpenBrowserExtension,
+  onLaunchJarvisBrowser,
   onRefreshSnapshot,
   onQuit,
 }: SettingsViewProps) {
@@ -245,6 +249,117 @@ export function SettingsView({
           <div className="settings-list">
             <div className="setting-row">
               <div className="setting-info">
+                <strong>Real-Time Gemini Live Mode (gemini-live-1)</strong>
+                <span>
+                  Streams 16 kHz mic directly to Google Gemini Live and plays natural 24 kHz human voice (~350 ms latency, 70+ languages, built-in Google Search, async tools, 0 MB local Whisper RAM). Activates automatically whenever Google Gemini is your active provider.
+                </span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={draft.live_voice_enabled}
+                  onChange={(e) =>
+                    onApplyPatch(
+                      { live_voice_enabled: e.target.checked },
+                      e.target.checked
+                        ? "Real-Time Gemini Live Voice enabled."
+                        : "Real-Time Gemini Live Voice disabled (using REST + Piper)."
+                    )
+                  }
+                />
+                <span className="slider" />
+              </label>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <label htmlFor="tts-engine-select">Voice engine (All models &amp; Workspaces)</label>
+                <span>
+                  Choose between Gemini Neural TTS (Fola &amp; 70+ languages including Arabic/German/English — works even when using Groq, OpenCode, or Local Ollama!) or 100% offline Piper (Ryan).
+                </span>
+              </div>
+              <select
+                id="tts-engine-select"
+                className="select input-wide"
+                value={draft.tts_engine}
+                onChange={(e) =>
+                  onApplyPatch(
+                    { tts_engine: e.target.value as TtsEngineKind },
+                    e.target.value === "gemini_tts"
+                      ? `Switched all models to Gemini Neural Voice (${draft.live_voice_name}).`
+                      : "Switched to 100% Offline Piper voice."
+                  )
+                }
+              >
+                <option value="gemini_tts">
+                  Gemini Neural TTS (Fola · Arabic/EN/DE · All Models)
+                </option>
+                <option value="piper_offline">
+                  Offline Piper (Ryan · 100% Local · No Internet)
+                </option>
+              </select>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <label htmlFor="live-voice-select">Gemini neural voice (Live + All Models)</label>
+                <span>Natural neural voice used in Gemini Live Mode AND when Gemini Neural TTS is selected for other models.</span>
+              </div>
+              <select
+                id="live-voice-select"
+                className="select"
+                value={draft.live_voice_name}
+                onChange={(e) =>
+                  onApplyPatch(
+                    { live_voice_name: e.target.value },
+                    `Gemini Live voice set to ${e.target.value}.`
+                  )
+                }
+              >
+                {[
+                  "Fola",
+                  "Puck",
+                  "Charon",
+                  "Kore",
+                  "Fenrir",
+                  "Aoede",
+                  "Leda",
+                  "Orus",
+                  "Zephyr",
+                ].map((v) => (
+                  <option key={v} value={v}>
+                    {v === "Fola" ? "Fola (Default)" : v}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>Live Screen Eyes (1 FPS Vision)</strong>
+                <span>
+                  Opt-in. Streams compact screen frames while Gemini Live is awake so Jarvis can explain or guide you on screen continuously. You can also toggle it anytime from Home.
+                </span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={draft.live_screen_vision}
+                  onChange={(e) =>
+                    onApplyPatch(
+                      { live_screen_vision: e.target.checked },
+                      e.target.checked
+                        ? "Live 1 FPS Screen Eyes enabled."
+                        : "Live Screen Eyes turned off."
+                    )
+                  }
+                />
+                <span className="slider" />
+              </label>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
                 <strong>Wake-word listening</strong>
                 <span>Opt-in. Microphone stays closed while off.</span>
               </div>
@@ -289,7 +404,7 @@ export function SettingsView({
               <div className="setting-info">
                 <label htmlFor="stt-engine-select">Speech recognition (STT)</label>
                 <span>
-                  Offline Whisper runs locally (unloads on sleep). Groq Whisper Large v3 Turbo uses 0 MB local STT RAM with highest multi-accent accuracy
+                  Offline Whisper runs locally (uses ~450 MB RAM while awake). Groq Whisper Large v3 Turbo uses 0 MB local STT RAM with much higher English, German &amp; Arabic accuracy
                   {draft.stt_engine === "groq_whisper" &&
                   !snapshot.configured_provider_keys.some((id) =>
                     snapshot.config.providers.some(
@@ -324,6 +439,62 @@ export function SettingsView({
                 <option value="groq_whisper">
                   Groq Whisper Large v3 Turbo (Fast · 0 MB RAM)
                 </option>
+              </select>
+            </div>
+
+            {draft.stt_engine === "offline" &&
+              snapshot.configured_provider_keys.some((id) =>
+                snapshot.config.providers.some(
+                  (p) => p.id === id && p.kind === "groq"
+                )
+              ) && (
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <strong className="status-ok">
+                      Faster &amp; more accurate STT ready (0 MB RAM)
+                    </strong>
+                    <span>
+                      Your Groq API key is already saved. Switching to Groq Whisper frees ~450 MB RAM and fixes most misheard words.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={saving}
+                    onClick={() =>
+                      onApplyPatch(
+                        { stt_engine: "groq_whisper" },
+                        "Switched to Groq Whisper Large v3 Turbo (0 MB local STT RAM)."
+                      )
+                    }
+                  >
+                    Switch to Groq Whisper
+                  </button>
+                </div>
+              )}
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <label htmlFor="stt-lang-select">Speech language (STT)</label>
+                <span>
+                  Auto-detect supports English, German, Arabic &amp; 99 languages on Groq Whisper (offline uses Distil-Whisper small.en).
+                </span>
+              </div>
+              <select
+                id="stt-lang-select"
+                className="select"
+                value={draft.stt_language}
+                onChange={(e) =>
+                  onApplyPatch(
+                    { stt_language: e.target.value },
+                    `Speech recognition language set to ${e.target.value === "auto" ? "Auto-detect" : e.target.value.toUpperCase()}.`
+                  )
+                }
+              >
+                <option value="auto">Auto-detect (EN + DE + 99 langs)</option>
+                <option value="en">English only (en)</option>
+                <option value="de">German (de)</option>
+                <option value="ar">Arabic (ar)</option>
               </select>
             </div>
 
@@ -468,43 +639,105 @@ export function SettingsView({
       {/* TAB 4: Desktop & Power */}
       {activeTab === "desktop" && (
         <section className="settings-section">
-          <div className="section-title">Browser Eyes &amp; Control</div>
+          <div className="section-title">Autonomous Agent Access &amp; Vision</div>
           <div className="settings-list">
             <div className="setting-row">
               <div className="setting-info">
-                <strong>
-                  Browser Bridge (ws://127.0.0.1:{snapshot.browser_bridge.port})
-                </strong>
+                <label htmlFor="access-mode-select">Agent Access Mode</label>
+                <span>
+                  {draft.agent_access_mode === "full"
+                    ? "Full Access: Jarvis executes browser, files, shell commands, coding, and OS mouse/keyboard steps directly with zero prompts (secrets stay protected; Stop halts anytime)."
+                    : "Review Access: Safe browsing, reading, research, and plans run automatically; Jarvis pauses once for approval before editing files, running mutating commands, or posting."}
+                </span>
+              </div>
+              <select
+                id="access-mode-select"
+                className="select input-wide"
+                value={draft.agent_access_mode}
+                onChange={(e) =>
+                  onApplyPatch(
+                    { agent_access_mode: e.target.value as AgentAccessMode },
+                    e.target.value === "full"
+                      ? "Switched to Full Autonomous Access."
+                      : "Switched to Review Access (confirm sensitive actions once)."
+                  )
+                }
+              >
+                <option value="review">Review Access (Confirm sensitive steps)</option>
+                <option value="full">Full Access (Full PC autonomy)</option>
+              </select>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>Screen Vision &amp; OS Control</strong>
                 <span>
                   Status:{" "}
                   <strong
                     className={
-                      snapshot.browser_bridge.connected
+                      snapshot.computer_control.screen_vision_ready &&
+                      snapshot.computer_control.os_input_ready
+                        ? "status-ok"
+                        : "status-warn"
+                    }
+                  >
+                    {snapshot.computer_control.screen_vision_ready &&
+                    snapshot.computer_control.os_input_ready
+                      ? "Full Vision & OS Control Ready"
+                      : "Partial"}
+                  </strong>{" "}
+                  · {snapshot.computer_control.detail}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={onRefreshSnapshot}
+              >
+                Re-check
+              </button>
+            </div>
+          </div>
+
+          <div className="section-title">Browser Eyes &amp; Control</div>
+          <div className="settings-list">
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>Automatic Browser Control (Zero Setup)</strong>
+                <span>
+                  Status:{" "}
+                  <strong
+                    className={
+                      snapshot.browser_bridge.connected ||
+                      snapshot.browser_bridge.cdp_browser_installed
                         ? "status-ok"
                         : "status-warn"
                     }
                   >
                     {snapshot.browser_bridge.connected
                       ? `Connected (${snapshot.browser_bridge.browser ?? "Browser"})`
-                      : "Not connected"}
+                      : snapshot.browser_bridge.cdp_browser_installed
+                        ? `Auto-ready (${snapshot.browser_bridge.cdp_browser_installed})`
+                        : "No Chromium browser found"}
                   </strong>{" "}
-                   · Lets Jarvis see open tabs and click inside your active page. Click{" "}
-                   <strong>Extension Folder</strong> to open the folder containing{" "}
-                   <code>firefox</code> and <code>chromium</code>. In Firefox, open{" "}
-                   <code>about:debugging#/runtime/this-firefox</code> → Load Temporary Add-on → pick{" "}
-                   <code>firefox/manifest.json</code>. In Chrome, Edge, or Brave, open{" "}
-                   <code>chrome://extensions</code> → enable Developer mode → Load unpacked → pick{" "}
-                   <code>chromium</code>.
+                  ·{" "}
+                  {snapshot.browser_bridge.cdp_browser_installed
+                    ? `No extension needed. Jarvis automatically launches ${snapshot.browser_bridge.cdp_browser_installed} with a persistent Jarvis profile so your logins stay saved and Jarvis can see tabs and click buttons in the same tab.`
+                    : "Install Microsoft Edge, Google Chrome, Chromium, or Brave for automatic zero-setup browser control."}
                 </span>
               </div>
               <div className="row-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={onOpenBrowserExtension}
-                >
-                  Extension Folder
-                </button>
+                {snapshot.browser_bridge.cdp_browser_installed && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={onLaunchJarvisBrowser}
+                  >
+                    {snapshot.browser_bridge.mode === "cdp"
+                      ? "Browser Active"
+                      : "Launch Browser"}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
@@ -513,6 +746,24 @@ export function SettingsView({
                   Refresh
                 </button>
               </div>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>Optional Firefox Extension</strong>
+                <span>
+                  Only needed if you prefer controlling Firefox instead of automatic{" "}
+                  {snapshot.browser_bridge.cdp_browser_installed ?? "Edge/Chrome"} control (local bridge port{" "}
+                  <code>{snapshot.browser_bridge.port}</code>).
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={onOpenBrowserExtension}
+              >
+                Extension Folder
+              </button>
             </div>
           </div>
 

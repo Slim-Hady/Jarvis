@@ -1,10 +1,14 @@
 import type {
+  AgentAccessMode,
   AssistantActivityEvent,
   AssistantState,
   DownloadProgressEvent,
+  JobSnapshot,
+  LiveVoiceStatus,
   SttTranscriptEvent,
 } from "../../types";
 import { JarvisOrb } from "../../components/JarvisOrb";
+import { JobActivityCard } from "./JobActivityCard";
 
 interface HomeHudProps {
   state: AssistantState;
@@ -17,8 +21,17 @@ interface HomeHudProps {
   downloadProgress: DownloadProgressEvent | null;
   lastHeard: SttTranscriptEvent | null;
   lastActivity: AssistantActivityEvent | null;
+  activeJob: JobSnapshot | null;
+  liveVoice: LiveVoiceStatus | null;
+  liveModeAvailable: boolean;
+  liveScreenVision: boolean;
+  accessMode: AgentAccessMode;
+  onChangeAccessMode: (mode: AgentAccessMode) => void;
+  onToggleScreenVision: (enabled: boolean) => void;
   onTalk: () => void;
   onStop: () => void;
+  onApproveJobAction: (jobId: string, approved: boolean) => void;
+  onCancelJob: () => void;
   onToggleWakeWord: (enabled: boolean) => void;
   onDownloadDefaults: () => void;
 }
@@ -40,7 +53,7 @@ function getHudCopy(
     case "listening":
       return { headline: "LISTENING", subtitle: state.greeting };
     case "thinking":
-      return { headline: "PROCESSING", subtitle: state.note ?? "Thinking..." };
+      return { headline: "PROCESSING", subtitle: "Working on your request..." };
     case "idea":
       return { headline: "READY", subtitle: state.message };
     case "speaking":
@@ -63,8 +76,17 @@ export function HomeHud({
   downloadProgress,
   lastHeard,
   lastActivity,
+  activeJob,
+  liveVoice,
+  liveModeAvailable,
+  liveScreenVision,
+  accessMode,
+  onChangeAccessMode,
+  onToggleScreenVision,
   onTalk,
   onStop,
+  onApproveJobAction,
+  onCancelJob,
   onToggleWakeWord,
   onDownloadDefaults,
 }: HomeHudProps) {
@@ -75,6 +97,21 @@ export function HomeHud({
     wakePhrase,
     pushToTalkShortcut
   );
+
+  const jobCardVisible = Boolean(
+    activeJob &&
+      (activeJob.status === "running" ||
+        activeJob.status === "waiting_approval" ||
+        activeJob.steps.length > 0 ||
+        activeJob.error)
+  );
+  const heardMatchesJob =
+    jobCardVisible &&
+    Boolean(
+      lastHeard &&
+        activeJob &&
+        lastHeard.text.trim().toLowerCase() === activeJob.goal.trim().toLowerCase()
+    );
 
   return (
     <section className="home-stage">
@@ -88,7 +125,29 @@ export function HomeHud({
       <div className="hud-readout">
         <div className="hud-state">{headline}</div>
         <p className="hud-greeting">{subtitle}</p>
-        {isActive && lastHeard && (
+        {(liveModeAvailable || liveVoice?.connected) && (
+          <div className="hud-live-bar">
+            <span
+              className={`live-pill ${liveVoice?.connected ? "live-connected" : ""}`}
+              title={liveVoice?.detail || "Real-Time Gemini Live Voice"}
+            >
+              <span className={`mini-dot ${liveVoice?.connected ? "on" : ""}`} />
+              {liveVoice?.connected
+                ? `Gemini Live · ${liveVoice.voice}`
+                : `Gemini Live Ready · ${liveVoice?.voice || "Fola"}`}
+            </span>
+            <button
+              type="button"
+              className={`live-screen-btn ${liveScreenVision ? "active" : ""}`}
+              onClick={() => onToggleScreenVision(!liveScreenVision)}
+              title="Stream 1 FPS screen frames during Gemini Live so Jarvis can watch and explain your screen continuously"
+            >
+              <span className={`mini-dot ${liveScreenVision ? "on" : ""}`} />
+              Screen Eyes: {liveScreenVision ? "Live 1 FPS" : "Off"}
+            </button>
+          </div>
+        )}
+        {isActive && lastHeard && !heardMatchesJob && (
           <div className={`hud-heard ${lastHeard.matched ? "matched" : ""}`}>
             Heard: &ldquo;{lastHeard.text}&rdquo;
           </div>
@@ -110,6 +169,14 @@ export function HomeHud({
             </div>
           )}
       </div>
+
+      <JobActivityCard
+        job={activeJob}
+        accessMode={accessMode}
+        onChangeAccessMode={onChangeAccessMode}
+        onApprove={onApproveJobAction}
+        onCancel={onCancelJob}
+      />
 
       {showControls && (
         <div className="home-controls">

@@ -6,7 +6,10 @@ import {
   ASSISTANT_STATE_EVENT,
   CONFIG_UPDATED_EVENT,
   DOWNLOAD_PROGRESS_EVENT,
+  JOB_UPDATED_EVENT,
+  LIVE_STATUS_EVENT,
   STT_TRANSCRIPT_EVENT,
+  WORKSPACE_UPDATED_EVENT,
   type AppConfig,
   type AppSnapshot,
   type AssetFolderKind,
@@ -15,9 +18,14 @@ import {
   type AssistantState,
   type ConfigPatch,
   type DownloadProgressEvent,
+  type JobSnapshot,
+  type LiveVoiceStatus,
   type ProviderProfile,
   type ProviderTestResult,
   type SttTranscriptEvent,
+  type WorkspaceDetail,
+  type WorkspaceMode,
+  type WorkspaceSummary,
 } from "../types";
 
 export interface NoticeBanner {
@@ -40,19 +48,42 @@ export function useJarvisRuntime() {
   const [lastHeard, setLastHeard] = useState<SttTranscriptEvent | null>(null);
   const [lastActivity, setLastActivity] =
     useState<AssistantActivityEvent | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [activeWorkspace, setActiveWorkspace] =
+    useState<WorkspaceDetail | null>(null);
+  const [activeJob, setActiveJob] = useState<JobSnapshot | null>(null);
+  const [liveVoice, setLiveVoice] = useState<LiveVoiceStatus | null>(null);
+
+  const loadWorkspaces = useCallback(async (preferredId?: string) => {
+    try {
+      const list = await invoke<WorkspaceSummary[]>("list_workspaces");
+      setWorkspaces(list);
+      const targetId =
+        preferredId || list[0]?.meta.id || "general";
+      const detail = await invoke<WorkspaceDetail>("get_workspace", {
+        id: targetId,
+      });
+      setActiveWorkspace(detail);
+    } catch {
+      // Ignore transient startup race
+    }
+  }, []);
 
   const reload = useCallback(async () => {
     try {
       const snap = await invoke<AppSnapshot>("get_snapshot");
       setSnapshot(snap);
       setDraft(snap.config);
+      setActiveJob(snap.active_job ?? null);
+      setLiveVoice(snap.live_voice ?? null);
+      await loadWorkspaces(snap.config.active_workspace_id);
     } catch (err) {
       setNotice({
         tone: "error",
         text: `Failed to load runtime state: ${String(err)}`,
       });
     }
-  }, []);
+  }, [loadWorkspaces]);
 
   useEffect(() => {
     void reload();
@@ -94,14 +125,32 @@ export function useJarvisRuntime() {
       }
     );
 
+    const unlistenWorkspace = listen<string>(
+      WORKSPACE_UPDATED_EVENT,
+      (event) => {
+        void loadWorkspaces(event.payload);
+      }
+    );
+
+    const unlistenJob = listen<JobSnapshot>(JOB_UPDATED_EVENT, (event) => {
+      setActiveJob(event.payload);
+    });
+
+    const unlistenLive = listen<LiveVoiceStatus>(LIVE_STATUS_EVENT, (event) => {
+      setLiveVoice(event.payload);
+    });
+
     return () => {
       void unlistenState.then((fn) => fn());
       void unlistenConfig.then((fn) => fn());
       void unlistenDownload.then((fn) => fn());
       void unlistenTranscript.then((fn) => fn());
       void unlistenActivity.then((fn) => fn());
+      void unlistenWorkspace.then((fn) => fn());
+      void unlistenJob.then((fn) => fn());
+      void unlistenLive.then((fn) => fn());
     };
-  }, [reload]);
+  }, [reload, loadWorkspaces]);
 
   const applyPatch = useCallback(
     async (patch: ConfigPatch, successMsg?: string) => {
@@ -340,8 +389,163 @@ export function useJarvisRuntime() {
     }
   }, []);
 
+  const launchJarvisBrowser = useCallback(async () => {
+    setNotice({ tone: "info", text: "Launching Jarvis-managed browser..." });
+    try {
+      const browserName = await invoke<string>("launch_jarvis_browser");
+      const fresh = await invoke<AppSnapshot>("get_snapshot");
+      setSnapshot(fresh);
+      setNotice({
+        tone: "success",
+        text: `Connected to ${browserName}. Sign in once and your logins stay saved.`,
+      });
+    } catch (err) {
+      setNotice({ tone: "error", text: String(err) });
+    }
+  }, []);
+
+  const selectWorkspace = useCallback(
+    async (id: string) => {
+      try {
+        const detail = await invoke<WorkspaceDetail>("set_active_workspace", {
+          id,
+        });
+        setActiveWorkspace(detail);
+        await loadWorkspaces(detail.meta.id);
+      } catch (err) {
+        setNotice({ tone: "error", text: String(err) });
+      }
+    },
+    [loadWorkspaces]
+  );
+
+  const createWorkspace = useCallback(
+    async (
+      name: string,
+      goal: string,
+      mode: WorkspaceMode,
+      language: string
+    ) => {
+      setSaving(true);
+      try {
+        const detail = await invoke<WorkspaceDetail>("create_workspace", {
+          name,
+          goal,
+          mode,
+          language,
+        });
+        setActiveWorkspace(detail);
+        await loadWorkspaces(detail.meta.id);
+        setNotice({
+          tone: "success",
+          text: `Created workspace "${detail.meta.name}".`,
+        });
+        return detail;
+      } catch (err) {
+        setNotice({ tone: "error", text: String(err) });
+        throw err;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [loadWorkspaces]
+  );
+
+  const updateWorkspacePlan = useCallback(
+    async (id: string, planMd: string) => {
+      setSaving(true);
+      try {
+        const detail = await invoke<WorkspaceDetail>("update_workspace_plan", {
+          id,
+          planMd,
+        });
+        setActiveWorkspace(detail);
+        await loadWorkspaces(id);
+        setNotice({ tone: "success", text: "Saved plan.md." });
+      } catch (err) {
+        setNotice({ tone: "error", text: String(err) });
+      } finally {
+        setSaving(false);
+      }
+    },
+    [loadWorkspaces]
+  );
+
+  const toggleWorkspaceTodo = useCallback(
+    async (id: string, lineIndex: number) => {
+      try {
+        const detail = await invoke<WorkspaceDetail>("toggle_workspace_todo", {
+          id,
+          lineIndex,
+        });
+        setActiveWorkspace(detail);
+        await loadWorkspaces(id);
+      } catch (err) {
+        setNotice({ tone: "error", text: String(err) });
+      }
+    },
+    [loadWorkspaces]
+  );
+
+  const deleteWorkspace = useCallback(
+    async (id: string) => {
+      try {
+        await invoke("delete_workspace", { id });
+        await loadWorkspaces("general");
+        setNotice({ tone: "info", text: "Workspace removed." });
+      } catch (err) {
+        setNotice({ tone: "error", text: String(err) });
+      }
+    },
+    [loadWorkspaces]
+  );
+
+  const clearWorkspaceHistory = useCallback(
+    async (id: string) => {
+      await invoke("clear_workspace_history", { id });
+      await loadWorkspaces(id);
+      setNotice({ tone: "info", text: "Workspace conversation cleared." });
+    },
+    [loadWorkspaces]
+  );
+
+  const sendUserMessage = useCallback(
+    async (text: string, speakReply?: boolean) => {
+      const clean = text.trim();
+      if (!clean) return;
+      await invoke("send_user_message", {
+        text: clean,
+        speakReply: speakReply ?? null,
+      });
+    },
+    []
+  );
+
   const quitApp = useCallback(async () => {
     await invoke("quit_app");
+  }, []);
+
+  const approveAgentAction = useCallback(
+    async (jobId: string, approved: boolean) => {
+      try {
+        const updated = await invoke<JobSnapshot>("approve_agent_action", {
+          jobId,
+          approved,
+        });
+        setActiveJob(updated);
+      } catch (err) {
+        setNotice({ tone: "error", text: String(err) });
+      }
+    },
+    []
+  );
+
+  const cancelActiveJob = useCallback(async () => {
+    try {
+      await invoke("cancel_active_job");
+    } catch (err) {
+      setNotice({ tone: "error", text: String(err) });
+    }
   }, []);
 
   return {
@@ -355,6 +559,10 @@ export function useJarvisRuntime() {
     downloadProgress,
     lastHeard,
     lastActivity,
+    workspaces,
+    activeWorkspace,
+    activeJob,
+    liveVoice,
     applyPatch,
     toggleWakeWord,
     triggerPushToTalk,
@@ -372,6 +580,16 @@ export function useJarvisRuntime() {
     testProviderConnection,
     clearConversation,
     openBrowserExtensionFolder,
+    launchJarvisBrowser,
+    selectWorkspace,
+    createWorkspace,
+    updateWorkspacePlan,
+    toggleWorkspaceTodo,
+    deleteWorkspace,
+    clearWorkspaceHistory,
+    sendUserMessage,
+    approveAgentAction,
+    cancelActiveJob,
     reload,
     quitApp,
   };

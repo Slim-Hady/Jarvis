@@ -3,6 +3,7 @@ import { formatGreetingPreview } from "../types";
 import { HomeHud } from "./components/HomeHud";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type NavTab } from "./components/Sidebar";
+import { WorkspacesView } from "./components/WorkspacesView";
 import { useJarvisRuntime } from "./useJarvisRuntime";
 import "./main.css";
 
@@ -31,11 +32,21 @@ export function MainApp() {
     rt.draft.assistant_name
   );
 
+  const activeProvider = rt.snapshot.config.providers.find(
+    (p) => p.id === rt.snapshot?.config.active_provider_id
+  );
+  const liveModeAvailable = Boolean(
+    rt.snapshot.config.live_voice_enabled &&
+      activeProvider?.kind === "gemini" &&
+      rt.snapshot.configured_provider_keys.includes(activeProvider.id)
+  );
+
   return (
     <div className="app-shell">
       {sidebarOpen && (
         <Sidebar
           assistantName={rt.snapshot.config.assistant_name}
+          activeWorkspaceName={rt.activeWorkspace?.meta.name ?? "General"}
           state={rt.snapshot.state}
           micActive={rt.snapshot.mic_active}
           activeTab={activeTab}
@@ -100,10 +111,72 @@ export function MainApp() {
             downloadProgress={rt.downloadProgress}
             lastHeard={rt.lastHeard}
             lastActivity={rt.lastActivity}
+            activeJob={rt.activeJob}
+            liveVoice={rt.liveVoice}
+            liveModeAvailable={liveModeAvailable}
+            liveScreenVision={rt.snapshot.config.live_screen_vision}
+            accessMode={rt.snapshot.config.agent_access_mode}
+            onChangeAccessMode={(mode) =>
+              void rt.applyPatch(
+                { agent_access_mode: mode },
+                mode === "full"
+                  ? "Switched to Full Autonomous Access."
+                  : "Switched to Review Access."
+              )
+            }
+            onToggleScreenVision={(enabled) =>
+              void rt.applyPatch(
+                { live_screen_vision: enabled },
+                enabled
+                  ? "Live Screen Eyes (1 FPS) active — Jarvis can see your screen."
+                  : "Live Screen Eyes turned off."
+              )
+            }
             onTalk={() => void rt.triggerPushToTalk()}
             onStop={() => void rt.stopAssistant()}
+            onApproveJobAction={(jobId, approved) =>
+              void rt.approveAgentAction(jobId, approved)
+            }
+            onCancelJob={() => void rt.cancelActiveJob()}
             onToggleWakeWord={(enabled) => void rt.toggleWakeWord(enabled)}
             onDownloadDefaults={() => void rt.downloadDefaults()}
+          />
+        ) : activeTab === "workspaces" ? (
+          <WorkspacesView
+            state={rt.snapshot.state}
+            assistantName={rt.snapshot.config.assistant_name}
+            workspaces={rt.workspaces}
+            activeWorkspace={rt.activeWorkspace}
+            activeJob={rt.activeJob}
+            accessMode={rt.snapshot.config.agent_access_mode}
+            speakReplies={rt.snapshot.config.speak_workspace_replies}
+            saving={rt.saving}
+            onSelectWorkspace={(id) => void rt.selectWorkspace(id)}
+            onCreateWorkspace={rt.createWorkspace}
+            onUpdatePlan={(id, md) => void rt.updateWorkspacePlan(id, md)}
+            onToggleTodo={(id, idx) => void rt.toggleWorkspaceTodo(id, idx)}
+            onDeleteWorkspace={(id) => void rt.deleteWorkspace(id)}
+            onClearHistory={(id) => void rt.clearWorkspaceHistory(id)}
+            onToggleSpeakReplies={(speak) =>
+              void rt.applyPatch({ speak_workspace_replies: speak })
+            }
+            onSendMessage={(text, speak) =>
+              void rt.sendUserMessage(text, speak)
+            }
+            onChangeAccessMode={(mode) =>
+              void rt.applyPatch(
+                { agent_access_mode: mode },
+                mode === "full"
+                  ? "Switched to Full Autonomous Access."
+                  : "Switched to Review Access."
+              )
+            }
+            onApproveJobAction={(jobId, approved) =>
+              void rt.approveAgentAction(jobId, approved)
+            }
+            onCancelJob={() => void rt.cancelActiveJob()}
+            onTalk={() => void rt.triggerPushToTalk()}
+            onStop={() => void rt.stopAssistant()}
           />
         ) : (
           <SettingsView
@@ -129,6 +202,7 @@ export function MainApp() {
             onClearConversation={() => void rt.clearConversation()}
             onOpenFolder={(kind) => void rt.openAssetsFolder(kind)}
             onOpenBrowserExtension={() => void rt.openBrowserExtensionFolder()}
+            onLaunchJarvisBrowser={() => void rt.launchJarvisBrowser()}
             onRefreshSnapshot={() => void rt.reload()}
             onQuit={() => void rt.quitApp()}
           />

@@ -51,7 +51,17 @@ const PRESETS: ProviderPreset[] = [
     baseUrl: "https://api.groq.com/openai/v1",
     model: "llama-3.3-70b-versatile",
     remote: true,
-    hint: "Fast Groq Cloud inference (API key stored in OS Keyring).",
+    hint: "Ultra-fast Groq Cloud inference (~250 ms, key stored in OS Keyring).",
+  },
+  {
+    id: "gemini",
+    label: "Google Gemini",
+    kind: "gemini",
+    name: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-2.5-flash",
+    remote: true,
+    hint: "Direct Google Gemini API (fast, free tier, key stored in OS Keyring).",
   },
   {
     id: "local",
@@ -101,6 +111,8 @@ function kindLabel(kind: ProviderKind): string {
       return "OpenCode CLI";
     case "groq":
       return "Groq";
+    case "gemini":
+      return "Gemini";
     case "local":
       return "Local";
     case "openai_compatible":
@@ -453,6 +465,27 @@ export function ModelsTab({
 
   if (!activeProvider) return null;
 
+  const hasGemini = providers.some((p) => p.kind === "gemini");
+
+  const handleQuickAddGemini = () => {
+    const id = providers.some((p) => p.id === "gemini")
+      ? `gemini_${Date.now().toString(36).slice(-4)}`
+      : "gemini";
+    const created: ProviderProfile = {
+      id,
+      name: "Google Gemini",
+      kind: "gemini",
+      base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+      model: "gemini-2.5-flash",
+      remote: true,
+    };
+    onApplyPatch(
+      { providers: [...providers, created], active_provider_id: id },
+      'Added Google Gemini (gemini-2.5-flash). Paste your Google AI Studio API key below.'
+    );
+    setExpandedId(id);
+  };
+
   return (
     <div className="shortcuts-stack">
       {/* Active Provider Bar + Live Test Result */}
@@ -476,6 +509,16 @@ export function ModelsTab({
             </span>
           </div>
           <div className="row-actions">
+            {!hasGemini && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={saving}
+                onClick={handleQuickAddGemini}
+              >
+                + Google Gemini
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -593,7 +636,9 @@ export function ModelsTab({
                 </label>
               )}
 
-              {(newKind === "groq" || newKind === "openai_compatible") && (
+              {(newKind === "groq" ||
+                newKind === "gemini" ||
+                newKind === "openai_compatible") && (
                 <label className="field-inline field-span-2">
                   <span>
                     API Key (stored strictly in OS Secure Keyring — optional for local endpoints)
@@ -669,6 +714,7 @@ export function ModelsTab({
                             ? "Default OpenCode Model"
                             : "No model selected")}
                         {(profile.kind === "groq" ||
+                          profile.kind === "gemini" ||
                           profile.kind === "openai_compatible") && (
                           <>
                             {" · "}
@@ -763,6 +809,7 @@ export function ModelsTab({
 
                     {/* OS Secure Keyring API Key for Groq / Custom */}
                     {(profile.kind === "groq" ||
+                      profile.kind === "gemini" ||
                       profile.kind === "openai_compatible") && (
                       <div className="drawer-row">
                         <label className="field-inline field-grow">
@@ -782,7 +829,11 @@ export function ModelsTab({
                             placeholder={
                               hasKey
                                 ? "Enter new key to replace..."
-                                : "Paste API key..."
+                                : profile.kind === "gemini"
+                                  ? "Paste Google AI Studio key (AIza...)..."
+                                  : profile.kind === "groq"
+                                    ? "Paste Groq API key (gsk_...)..."
+                                    : "Paste API key..."
                             }
                             value={keyDraft}
                             onChange={(e) =>
