@@ -1,4 +1,5 @@
 import type {
+  AssistantActivityEvent,
   AssistantState,
   DownloadProgressEvent,
   SttTranscriptEvent,
@@ -15,6 +16,7 @@ interface HomeHudProps {
   downloading: boolean;
   downloadProgress: DownloadProgressEvent | null;
   lastHeard: SttTranscriptEvent | null;
+  lastActivity: AssistantActivityEvent | null;
   onTalk: () => void;
   onStop: () => void;
   onToggleWakeWord: (enabled: boolean) => void;
@@ -60,6 +62,7 @@ export function HomeHud({
   downloading,
   downloadProgress,
   lastHeard,
+  lastActivity,
   onTalk,
   onStop,
   onToggleWakeWord,
@@ -90,6 +93,22 @@ export function HomeHud({
             Heard: &ldquo;{lastHeard.text}&rdquo;
           </div>
         )}
+        {isActive &&
+          lastActivity &&
+          (lastActivity.actions.length > 0 || lastActivity.errors.length > 0) && (
+            <div className="hud-actions-list">
+              {lastActivity.actions.map((act, i) => (
+                <span key={`ok-${i}`} className="hud-action-chip ok">
+                  ✓ {act}
+                </span>
+              ))}
+              {lastActivity.errors.map((err, i) => (
+                <span key={`err-${i}`} className="hud-action-chip err">
+                  ✕ {err}
+                </span>
+              ))}
+            </div>
+          )}
       </div>
 
       {showControls && (

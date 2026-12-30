@@ -281,6 +281,39 @@ impl TtsEngine for PiperTtsEngine {
     }
 }
 
+/// Splits a multi-sentence reply into natural spoken sentences so Piper TTS
+/// can start speaking sentence #1 immediately (~80 ms) while synthesizing the rest.
+pub fn split_sentences_for_streaming(text: &str) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let len = chars.len();
+
+    for i in 0..len {
+        let ch = chars[i];
+        current.push(ch);
+        let is_term = matches!(ch, '.' | '!' | '?');
+        let next_is_space_or_end = i + 1 == len || chars[i + 1].is_whitespace();
+        if is_term && next_is_space_or_end && current.trim().len() >= 12 {
+            // Avoid splitting abbreviations like "Mr." or "Dr." or decimals like "7.5".
+            let prev_is_digit = i > 0 && chars[i - 1].is_ascii_digit();
+            let next_is_digit = i + 1 < len && chars[i + 1].is_ascii_digit();
+            if !(ch == '.' && prev_is_digit && next_is_digit) {
+                chunks.push(current.trim().to_string());
+                current.clear();
+            }
+        }
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
+    chunks
+}
+
 /// Thread-safe, immediately cancellable audio playback handle.
 #[derive(Clone, Default)]
 pub struct PlaybackHandle {
@@ -347,7 +380,7 @@ impl PlaybackHandle {
             .and_then(|g| *g)
             .map(|t| t.elapsed() > Duration::from_secs(2))
             .unwrap_or(true);
-        let wakeup_ms: usize = if sink_was_idle { 550 } else { 80 };
+        let wakeup_ms: usize = if sink_was_idle { 300 } else { 60 };
         let wakeup_samples = (sample_rate as usize * wakeup_ms) / 1000;
 
         let mut full_stream = Vec::with_capacity(wakeup_samples + samples.len());
@@ -395,6 +428,138 @@ impl PlaybackHandle {
         drop(stdin);
 
         // Wait for the playback sink to drain unless cancelled.
+        let child_to_wait = match self.active_child.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(_) => None,
+        };
+        if let Some(mut proc) = child_to_wait {
+            let _ = proc.wait();
+        }
+
+        if let Ok(mut guard) = self.last_played_at.lock() {
+            *guard = Some(Instant::now());
+        }
+
+        Ok(self.is_cancelled(ticket))
+    }
+
+    /// Plays a stream of pre-synthesized sentence PCM slices over ONE continuous audio sink
+    /// so Jarvis starts speaking sentence #1 immediately (~80 ms) with zero gaps between
+    /// sentences and instant `< 50 ms` cancellation (`P-4`).
+    pub fn play_streaming_sentences(
+        &self,
+        rx: std::sync::mpsc::Receiver<Result<(Vec<f32>, u32), String>>,
+        on_start: impl FnOnce(),
+    ) -> Result<bool, String> {
+        let first = match rx.recv() {
+            Ok(Ok(item)) => item,
+            Ok(Err(err)) => return Err(err),
+            Err(_) => return Ok(false),
+        };
+        let (first_samples, sample_rate) = first;
+        if first_samples.is_empty() {
+            return Ok(false);
+        }
+
+        let ticket = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.cancelled.store(false, Ordering::SeqCst);
+
+        let (mut child, expects_i16) = spawn_platform_player(sample_rate)?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Failed to open audio player stdin pipe".to_string())?;
+
+        {
+            let mut guard = self
+                .active_child
+                .lock()
+                .map_err(|_| "PlaybackHandle lock poisoned".to_string())?;
+            if let Some(mut previous) = guard.replace(child) {
+                let _ = previous.kill();
+                let _ = previous.wait();
+            }
+        }
+
+        on_start();
+
+        let sink_was_idle = self
+            .last_played_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|t| t.elapsed() > Duration::from_secs(2))
+            .unwrap_or(true);
+        let wakeup_ms: usize = if sink_was_idle { 300 } else { 60 };
+        let wakeup_samples = (sample_rate as usize * wakeup_ms) / 1000;
+
+        let slice_len = ((sample_rate as usize) / 25).max(256);
+        let mut byte_buf = Vec::with_capacity(slice_len * 4);
+
+        let mut write_pcm = |pcm_samples: &[f32]| -> Result<bool, String> {
+            for chunk in pcm_samples.chunks(slice_len) {
+                if self.is_cancelled(ticket) {
+                    self.kill_active_child();
+                    return Ok(true);
+                }
+                byte_buf.clear();
+                if expects_i16 {
+                    for &s in chunk {
+                        let clamped = s.clamp(-1.0, 1.0);
+                        let pcm = (clamped * 32767.0) as i16;
+                        byte_buf.extend_from_slice(&pcm.to_le_bytes());
+                    }
+                } else {
+                    for &s in chunk {
+                        byte_buf.extend_from_slice(&s.to_le_bytes());
+                    }
+                }
+                if stdin.write_all(&byte_buf).is_err() {
+                    if self.is_cancelled(ticket) {
+                        return Ok(true);
+                    }
+                    return Ok(false);
+                }
+            }
+            Ok(false)
+        };
+
+        // Wake up Bluetooth DAC cleanly before sentence #1.
+        let mut dither = Vec::with_capacity(wakeup_samples);
+        let mut lfsr: u32 = 0x1357_9BDF;
+        for _ in 0..wakeup_samples {
+            lfsr ^= lfsr << 13;
+            lfsr ^= lfsr >> 17;
+            lfsr ^= lfsr << 5;
+            dither.push(((lfsr as f32 / u32::MAX as f32) * 2.0 - 1.0) * 0.0012);
+        }
+        if write_pcm(&dither)? {
+            return Ok(true);
+        }
+        if write_pcm(&first_samples)? {
+            return Ok(true);
+        }
+
+        // Stream remaining sentences as soon as Piper produces each one.
+        for next_item in rx {
+            if self.is_cancelled(ticket) {
+                self.kill_active_child();
+                return Ok(true);
+            }
+            match next_item {
+                Ok((seg_samples, _)) => {
+                    if !seg_samples.is_empty() && write_pcm(&seg_samples)? {
+                        return Ok(true);
+                    }
+                }
+                Err(err) => {
+                    warn!(target: "jarvis::tts", error = %err, "sentence synthesis error during stream");
+                    break;
+                }
+            }
+        }
+        drop(stdin);
+
         let child_to_wait = match self.active_child.lock() {
             Ok(mut guard) => guard.take(),
             Err(_) => None,

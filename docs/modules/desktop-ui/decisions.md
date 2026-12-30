@@ -25,15 +25,18 @@ All design decisions agreed for the `desktop-ui` module (`src/{main.tsx,types.ts
 - **Why:** Lets users focus purely on the Home HUD orb or Settings without
   wasting horizontal space.
 
-## D-04: Optional Floating Desktop HUD Orb — Drag, Resize & Wayland Layer-Shell (`FR-35`)
+## D-04: Optional Floating Desktop HUD Orb — Lazy Lifecycle, Zero Idle CPU & Layer-Shell (`FR-35`)
 - **Decision:** Keep the standalone floating desktop orb disabled by default
-  (`floating_orb_enabled: false`), summonable anytime via Settings or the
-  `"{assistant}, appear"` voice command. Support free mouse drag-and-drop
-  anywhere on screen, dual mouse resizing (hover rim handle + scroll wheel,
-  `120–420 px`), double-click to open the main app (single click ignored so
-  dragging never stops Jarvis), and persist `(orb_x, orb_y, orb_size)` in
-  `config.json`. On Pop!_OS COSMIC Wayland, dynamically bind
-  `libgtk-layer-shell.so.0` anchored `TOP | LEFT` with live margins so the
-  orb stays completely borderless while moving freely.
-- **Why:** Gives full Iron Man HUD freedom on Wayland and Windows without
-  compositor frames or accidental clicks.
+  (`floating_orb_enabled: false`), and **dynamically create** the `companion`
+  WebView window only when shown and **destroy** it when hidden (saving ~250 MB
+  RAM). Pause all SVG animations during both `sleeping` and `listening` (only
+  animating while `speaking` / `thinking`) so idle WebKitGTK CPU stays ~0%.
+  Support free mouse drag-and-drop anywhere on screen, dual mouse resizing
+  (hover rim handle + scroll wheel, `120–420 px`), double-click to open the
+  main app, and persist `(orb_x, orb_y, orb_size)` in `config.json`.
+- **Why:** Keeps background RAM and CPU near zero while giving full Iron Man
+  HUD freedom whenever summoned.
+
+## ADR-UI-06: Zero-WebView Background Tray Mode
+- **Decision:** When `run_in_background = true` and the user closes the `main` Control Workspace window, destroy the `main` WebView instead of merely hiding it, intercepting `RunEvent::ExitRequested` (`prevent_exit()`) unless an explicit Quit/Turn Off was requested, and lazily recreating `main` when clicked from the system tray.
+- **Why:** A hidden Tauri WebKitGTK window keeps ~310 MB of `WebKitWebProcess` + `WebKitNetworkProcess` RAM resident permanently. Destroying it on close-to-tray cuts idle background footprint by >300 MB while preserving instant wake-word and tray availability.

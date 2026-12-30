@@ -20,20 +20,6 @@
         "minHeight": 560,
         "resizable": true,
         "visible": true
-      },
-      {
-        "label": "companion",
-        "title": "Jarvis Orb",
-        "width": 220,
-        "height": 220,
-        "resizable": true,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "shadow": false,
-        "focus": false,
-        "visible": false
       }
     ],
     "security": {

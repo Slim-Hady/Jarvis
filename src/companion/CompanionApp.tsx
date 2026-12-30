@@ -33,6 +33,7 @@ export function CompanionApp() {
   const [layerShell, setLayerShell] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isResizing, setIsResizing] = useState<boolean>(false);
+  const [isHovered, setIsHovered] = useState<boolean>(false);
 
   const orbSizeRef = useRef<number>(220);
   const saveTimerRef = useRef<number | null>(null);
@@ -99,7 +100,10 @@ export function CompanionApp() {
         void invoke("stop_assistant");
       }
     };
+    const clearHover = () => setIsHovered(false);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", clearHover);
+    document.addEventListener("mouseleave", clearHover);
 
     return () => {
       active = false;
@@ -107,6 +111,8 @@ export function CompanionApp() {
         window.clearTimeout(saveTimerRef.current);
       }
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", clearHover);
+      document.removeEventListener("mouseleave", clearHover);
       void unlistenStatePromise.then((fn) => fn());
     };
   }, []);
@@ -213,9 +219,33 @@ export function CompanionApp() {
     void invoke("open_main_window").catch(() => {});
   };
 
+  const handlePointerMoveHover = (event: React.MouseEvent) => {
+    if (isResizing) return;
+    // Show controls only when the cursor is actually over the circular orb
+    // (or over the top-right close / bottom-right resize handles).
+    const half = orbSizeRef.current / 2;
+    const dx = event.clientX - half;
+    const dy = event.clientY - half;
+    const dist = Math.hypot(dx, dy);
+    const inCircle = dist <= half - 4;
+    const inResizeZone =
+      event.clientX >= orbSizeRef.current - 36 &&
+      event.clientY >= orbSizeRef.current - 36;
+    const inCloseZone =
+      event.clientX >= orbSizeRef.current - 36 && event.clientY <= 36;
+    setIsHovered(inCircle || inResizeZone || inCloseZone);
+  };
+
+  const handleCloseOrb = (event: React.MouseEvent) => {
+    event.stopPropagation();
+    void invoke("hide_floating_orb").catch(() => {});
+  };
+
   return (
     <div
-      className={`orb-overlay-root ${isDragging ? "dragging" : ""} ${isResizing ? "resizing" : ""}`}
+      className={`orb-overlay-root ${isHovered ? "hovered" : ""} ${isDragging ? "dragging" : ""} ${isResizing ? "resizing" : ""}`}
+      onMouseMove={handlePointerMoveHover}
+      onMouseLeave={() => setIsHovered(false)}
       onMouseDown={handleOrbMouseDown}
       onDoubleClick={handleDoubleClick}
       onWheel={handleWheel}
@@ -226,6 +256,29 @@ export function CompanionApp() {
         title="Drag to move · Scroll or drag corner to resize · Double-click to open"
       />
 
+      <button
+        type="button"
+        className="orb-close-btn"
+        onMouseDown={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onClick={handleCloseOrb}
+        title="Hide floating HUD"
+        aria-label="Hide floating HUD"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="13"
+          height="13"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+        >
+          <line x1="6" y1="6" x2="18" y2="18" />
+          <line x1="18" y1="6" x2="6" y2="18" />
+        </svg>
+      </button>
+
       <div
         className="orb-resize-handle"
         onMouseDown={handleResizeMouseDown}
@@ -235,15 +288,18 @@ export function CompanionApp() {
       >
         <svg
           viewBox="0 0 24 24"
-          width="16"
-          height="16"
+          width="14"
+          height="14"
           fill="none"
           stroke="currentColor"
           strokeWidth="2.2"
           strokeLinecap="round"
+          strokeLinejoin="round"
         >
-          <path d="M16 4 A 12 12 0 0 1 4 16" transform="rotate(180 12 12)" />
-          <path d="M19 9 A 10 10 0 0 1 9 19" />
+          <polyline points="15 3 21 3 21 9" />
+          <polyline points="9 21 3 21 3 15" />
+          <line x1="21" y1="3" x2="14" y2="10" />
+          <line x1="3" y1="21" x2="10" y2="14" />
         </svg>
       </div>
     </div>

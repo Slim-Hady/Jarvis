@@ -8,8 +8,12 @@
 //! - [`audio`] — Opt-in 16 kHz microphone capture, keyword spotting, and offline TTS playback.
 
 pub mod audio;
+pub mod browser_bridge;
 pub mod commands;
 pub mod config;
+pub mod desktop;
+pub mod memory;
+pub mod providers;
 pub mod shortcuts;
 pub mod state;
 pub mod window;
@@ -23,14 +27,24 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::audio::capture::list_input_devices;
+use crate::audio::stt::SttLoadOptions;
 use crate::audio::{
     AudioService, AUDIO_GATE_LISTENING, AUDIO_GATE_SLEEPING, AUDIO_GATE_SPEAKING,
 };
+use crate::browser_bridge::BrowserBridge;
 use crate::commands::AppSnapshot;
 use crate::config::{
     load_or_init_config, save_config, scan_assets, sync_start_on_login, AppConfig, AppPaths,
     ConfigPatch,
 };
+use crate::desktop::fast_intent::try_route_fast_intent;
+use crate::desktop::{
+    close_app_smart, inspect_desktop_context, media_control, open_app_smart, open_browser_tab,
+    read_system_info, volume_control,
+};
+use crate::memory::ConversationMemory;
+use crate::providers::keyring::has_provider_secret;
+use crate::providers::{execute_turn, AssistantToolCall, ProviderKind};
 use crate::shortcuts::{
     default_shortcuts, execute_external_action, BuiltinAction, ShortcutAction,
 };
@@ -40,16 +54,25 @@ use crate::state::{
 use crate::window::{
     configure_floating_orb_window, handle_window_event, hide_companion, setup_system_tray,
     show_companion_only, show_main_window, shutdown_app_from_background_thread,
-    sync_assistant_identity,
+    sync_assistant_identity, COMPANION_WINDOW_LABEL,
 };
 
 pub const CONFIG_UPDATED_EVENT: &str = "config:updated";
 pub const STT_TRANSCRIPT_EVENT: &str = "stt:transcript";
+pub const ASSISTANT_ACTIVITY_EVENT: &str = "assistant:activity";
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct SttTranscriptEvent {
     pub text: String,
     pub matched: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct AssistantActivityEvent {
+    pub heard: String,
+    pub reply: String,
+    pub actions: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 /// Shared application state managed by Tauri.
@@ -66,12 +89,18 @@ pub struct AppRuntime {
     live_shortcuts: Arc<RwLock<Vec<(String, String)>>>,
     last_activity_at: Arc<Mutex<Instant>>,
     reminder_stop: Arc<AtomicBool>,
+    memory: Arc<Mutex<ConversationMemory>>,
+    browser_bridge: BrowserBridge,
+    ai_busy: Arc<AtomicBool>,
+    is_quitting: Arc<AtomicBool>,
 }
 
 impl AppRuntime {
     pub fn bootstrap(paths: AppPaths) -> Result<Self, String> {
         let loaded = load_or_init_config(&paths)?;
         let initial_shortcuts = loaded.config.enabled_shortcut_phrases();
+        let memory_path = paths.root_dir.join("conversation.json");
+        let memory = ConversationMemory::load(memory_path);
         Ok(Self {
             fsm: Mutex::new(StateMachine::new()),
             config: RwLock::new(loaded.config),
@@ -82,7 +111,31 @@ impl AppRuntime {
             live_shortcuts: Arc::new(RwLock::new(initial_shortcuts)),
             last_activity_at: Arc::new(Mutex::new(Instant::now())),
             reminder_stop: Arc::new(AtomicBool::new(false)),
+            memory: Arc::new(Mutex::new(memory)),
+            browser_bridge: BrowserBridge::new(),
+            ai_busy: Arc::new(AtomicBool::new(false)),
+            is_quitting: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn browser_bridge(&self) -> &BrowserBridge {
+        &self.browser_bridge
+    }
+
+    pub fn mark_quitting(&self) {
+        self.is_quitting.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_quitting(&self) -> bool {
+        self.is_quitting.load(Ordering::SeqCst)
+    }
+
+    /// Resets authoritative persistent voice conversation memory (`FR-06`).
+    pub fn clear_conversation(&self) {
+        if let Ok(mut mem) = self.memory.lock() {
+            mem.clear();
+        }
+        info!(target: "jarvis::memory", "cleared persistent voice conversation memory");
     }
 
     pub fn touch_activity(&self) {
@@ -120,6 +173,13 @@ impl AppRuntime {
             .ok()
             .and_then(|w| w.clone());
 
+        let configured_provider_keys: Vec<String> = config
+            .providers
+            .iter()
+            .filter(|p| has_provider_secret(&p.id))
+            .map(|p| p.id.clone())
+            .collect();
+
         AppSnapshot {
             state: self.state_snapshot(),
             config,
@@ -129,6 +189,8 @@ impl AppRuntime {
             tts_ready,
             kws_ready,
             input_devices: list_input_devices(),
+            configured_provider_keys,
+            browser_bridge: self.browser_bridge.status_blocking(),
         }
     }
 
@@ -147,7 +209,9 @@ impl AppRuntime {
 
         let gate = match outcome.state {
             AssistantState::Sleeping => AUDIO_GATE_SLEEPING,
-            AssistantState::Speaking { .. } => AUDIO_GATE_SPEAKING,
+            AssistantState::Speaking { .. } | AssistantState::Thinking { .. } => {
+                AUDIO_GATE_SPEAKING
+            }
             _ => AUDIO_GATE_LISTENING,
         };
         self.audio_gate.store(gate, Ordering::SeqCst);
@@ -393,6 +457,8 @@ impl AppRuntime {
         if next.wake_word_enabled
             && (next.wake_phrase != previous.wake_phrase
                 || next.input_device != previous.input_device
+                || next.stt_engine != previous.stt_engine
+                || next.stt_silence_ms != previous.stt_silence_ms
                 || (!stt_installed
                     && (next.assistant_name != previous.assistant_name
                         || next.shortcuts != previous.shortcuts)))
@@ -470,6 +536,146 @@ impl AppRuntime {
         }
     }
 
+    /// Routes any non-shortcut awake utterance to the user's selected AI provider,
+    /// executes verified allow-listed actions (`FR-13`), and speaks the reply aloud.
+    /// Never silently falls back to another provider (`FR-25`).
+    pub fn handle_unmatched_speech(&self, app: &AppHandle, transcript: String) {
+        let trimmed = transcript.trim().to_string();
+        let words = crate::shortcuts::normalize_words(&trimmed);
+        // Ignore empty clips, Whisper marker tags ([BLANK_AUDIO]), and 1-word short noise
+        // fragments (e.g. "Sine", "you", "uh") so room blips never spam the AI provider.
+        if words.is_empty()
+            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            || (trimmed.starts_with('(') && trimmed.ends_with(')'))
+            || (words.len() == 1 && words[0].len() < 6)
+        {
+            info!(
+                target: "jarvis::providers",
+                transcript = %trimmed,
+                "ignoring short noise fragment"
+            );
+            return;
+        }
+
+        if self
+            .ai_busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            info!(
+                target: "jarvis::providers",
+                transcript = %trimmed,
+                "ignoring utterance while AI provider turn is already running"
+            );
+            return;
+        }
+
+        let cfg = self.config_snapshot();
+        let hud_visible = app.get_webview_window(COMPANION_WINDOW_LABEL).is_some();
+        let desktop_ctx = inspect_desktop_context(hud_visible);
+
+        // FAST LOCAL INTENT PATH (`< 1 ms`, zero AI round-trip):
+        // Handles "open x", "open a new tab", "open youtube", "open terminal", "search for ...",
+        // "mute", "volume up", "pause", "what time is it", AND chained fast commands instantly!
+        if let Some(fast_plan) =
+            try_route_fast_intent(&trimmed, &cfg.assistant_name, &cfg.user_display_name)
+        {
+            info!(
+                target: "jarvis::desktop",
+                transcript = %trimmed,
+                actions = fast_plan.actions.len(),
+                "matched fast local intent (<20 ms, skipped AI round-trip)"
+            );
+            self.touch_activity();
+            let app_handle = app.clone();
+            let memory_ref = Arc::clone(&self.memory);
+            let bridge_ref = self.browser_bridge.clone();
+            let busy_ref = Arc::clone(&self.ai_busy);
+
+            tauri::async_runtime::spawn(async move {
+                busy_ref.store(false, Ordering::SeqCst);
+                execute_verified_turn_actions(
+                    app_handle,
+                    memory_ref,
+                    bridge_ref,
+                    trimmed,
+                    fast_plan.reply,
+                    fast_plan.actions,
+                    desktop_ctx,
+                )
+                .await;
+            });
+            return;
+        }
+
+        let (history_messages, history_transcript) = self
+            .memory
+            .lock()
+            .map(|m| (m.as_chat_messages(), m.format_transcript(12)))
+            .unwrap_or_default();
+        let work_dir = self.paths.root_dir.join("sessions");
+
+        self.touch_activity();
+        self.dispatch(
+            app,
+            FsmEvent::StartThinking {
+                note: Some(trimmed.clone()),
+            },
+        );
+
+        let app_handle = app.clone();
+        let memory_ref = Arc::clone(&self.memory);
+        let bridge_ref = self.browser_bridge.clone();
+        let busy_ref = Arc::clone(&self.ai_busy);
+
+        tauri::async_runtime::spawn(async move {
+            let browser_state = bridge_ref.get_state().await;
+            let result = execute_turn(
+                &cfg,
+                &history_messages,
+                &history_transcript,
+                &trimmed,
+                &desktop_ctx,
+                browser_state.as_ref(),
+                &work_dir,
+            )
+            .await;
+
+            // Release busy flag before speaking or reporting error so user stays in control.
+            busy_ref.store(false, Ordering::SeqCst);
+
+            let runtime = app_handle.state::<AppRuntime>();
+            if !runtime.state_snapshot().is_active() {
+                return;
+            }
+
+            match result {
+                Ok(turn) => {
+                    execute_verified_turn_actions(
+                        app_handle,
+                        memory_ref,
+                        bridge_ref,
+                        trimmed,
+                        turn.reply,
+                        turn.actions,
+                        desktop_ctx,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    let active = cfg.active_provider_profile();
+                    warn!(
+                        target: "jarvis::providers",
+                        provider = %active.name,
+                        error = %err,
+                        "AI provider turn failed (no silent fallback)"
+                    );
+                    runtime.dispatch(&app_handle, FsmEvent::Fault(err));
+                }
+            }
+        });
+    }
+
     /// Starts or stops opt-in wake-word microphone capture.
     ///
     /// Keeps `wake_word_enabled` disabled and closes the microphone if model
@@ -500,10 +706,23 @@ impl AppRuntime {
         let app_transcript = app.clone();
         let app_err = app.clone();
 
+        let groq_profile_id = cfg
+            .providers
+            .iter()
+            .find(|p| p.kind == ProviderKind::Groq)
+            .map(|p| p.id.clone());
+        let stt_options = SttLoadOptions {
+            engine: cfg.stt_engine,
+            silence_ms: cfg.stt_silence_ms,
+            groq_profile_id,
+            prompt_hints: String::new(),
+        };
+
         let result = self.audio.start_wake_word(
             &self.paths.kws_dir,
             &phrase,
             Arc::clone(&self.live_shortcuts),
+            stt_options,
             input_device.as_deref(),
             Arc::clone(&self.audio_gate),
             move || {
@@ -525,8 +744,15 @@ impl AppRuntime {
             move |text, matched| {
                 let _ = app_transcript.emit(
                     STT_TRANSCRIPT_EVENT,
-                    SttTranscriptEvent { text, matched },
+                    SttTranscriptEvent {
+                        text: text.clone(),
+                        matched,
+                    },
                 );
+                if !matched {
+                    let runtime = app_transcript.state::<AppRuntime>();
+                    runtime.handle_unmatched_speech(&app_transcript, text);
+                }
             },
             move |err_msg| {
                 let runtime = app_err.state::<AppRuntime>();
@@ -564,6 +790,307 @@ impl AppRuntime {
         self.reminder_stop.store(true, Ordering::SeqCst);
         self.audio.shutdown();
         let _ = self.dispatch(app, FsmEvent::Stop);
+    }
+}
+
+/// Executes a list of allow-listed desktop actions sequentially with truthful verification (`FR-13`),
+/// records the turn in persistent conversation memory, emits Home HUD activity badges, and speaks
+/// the verified reply via Piper TTS. Shared by both the `<1 ms` fast local intent router and AI turns.
+async fn execute_verified_turn_actions(
+    app_handle: AppHandle,
+    memory_ref: Arc<Mutex<ConversationMemory>>,
+    browser_bridge: BrowserBridge,
+    heard: String,
+    initial_reply: String,
+    actions: Vec<AssistantToolCall>,
+    desktop_ctx: crate::desktop::DesktopContext,
+) {
+    let runtime = app_handle.state::<AppRuntime>();
+    let mut dismiss_to_sleep = false;
+    let mut should_clear_memory = false;
+    let mut executed_summaries = Vec::new();
+    let mut action_errors = Vec::new();
+    let mut info_readouts = Vec::new();
+    let bridge_timeout = Duration::from_secs(4);
+
+    for (idx, action) in actions.iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        match action {
+            AssistantToolCall::BrowserClick { target, index } => {
+                match browser_bridge
+                    .send_command(
+                        "click",
+                        serde_json::json!({ "target": target, "index": index }),
+                        bridge_timeout,
+                    )
+                    .await
+                {
+                    Ok(data) => {
+                        let clicked = data
+                            .get("clicked")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(target.as_str());
+                        executed_summaries.push(format!("Clicked \"{clicked}\" in active tab"));
+                    }
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::BrowserNavigate { url } => {
+                match browser_bridge
+                    .send_command("navigate", serde_json::json!({ "url": url }), bridge_timeout)
+                    .await
+                {
+                    Ok(_) => executed_summaries.push(format!("Navigated current tab to {url}")),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::BrowserSwitchTab { query } => {
+                match browser_bridge
+                    .send_command(
+                        "switch_tab",
+                        serde_json::json!({ "query": query }),
+                        bridge_timeout,
+                    )
+                    .await
+                {
+                    Ok(data) => {
+                        let title = data
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(query.as_str());
+                        executed_summaries.push(format!("Switched to tab \"{title}\""));
+                    }
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::BrowserCloseTab { query } => {
+                match browser_bridge
+                    .send_command(
+                        "close_tab",
+                        serde_json::json!({ "query": query.as_deref().unwrap_or("") }),
+                        bridge_timeout,
+                    )
+                    .await
+                {
+                    Ok(data) => {
+                        let closed = data
+                            .get("closed")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("active tab");
+                        executed_summaries.push(format!("Closed tab \"{closed}\""));
+                    }
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::BrowserScroll { direction } => {
+                match browser_bridge
+                    .send_command(
+                        "scroll",
+                        serde_json::json!({ "direction": direction }),
+                        bridge_timeout,
+                    )
+                    .await
+                {
+                    Ok(_) => executed_summaries.push(format!("Scrolled {direction}")),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::BrowserHistory { direction } => {
+                match browser_bridge
+                    .send_command(
+                        "history",
+                        serde_json::json!({ "direction": direction }),
+                        bridge_timeout,
+                    )
+                    .await
+                {
+                    Ok(_) => executed_summaries.push(format!("Browser {direction}")),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::BrowserType {
+                target,
+                text,
+                submit,
+            } => {
+                match browser_bridge
+                    .send_command(
+                        "type_text",
+                        serde_json::json!({
+                            "target": target.as_deref().unwrap_or(""),
+                            "text": text,
+                            "submit": submit,
+                        }),
+                        bridge_timeout,
+                    )
+                    .await
+                {
+                    Ok(_) => executed_summaries.push(format!("Typed into active tab")),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::OpenBrowserTab { url, query } => {
+                if browser_bridge.is_connected().await && query.is_none() {
+                    let target_url = url.as_deref().unwrap_or("");
+                    match browser_bridge
+                        .send_command(
+                            "new_tab",
+                            serde_json::json!({ "url": target_url }),
+                            bridge_timeout,
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            let label = if target_url.is_empty() {
+                                "Opened a new browser tab".to_string()
+                            } else {
+                                format!("Opened {target_url} in a new tab")
+                            };
+                            executed_summaries.push(label);
+                            continue;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                match open_browser_tab(url.as_deref(), query.as_deref(), &desktop_ctx) {
+                    Ok(summary) => executed_summaries.push(summary),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::WebSearch { query } => {
+                match open_browser_tab(None, Some(query), &desktop_ctx) {
+                    Ok(summary) => executed_summaries.push(summary),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::OpenUrl { url } => {
+                match open_browser_tab(Some(url), None, &desktop_ctx) {
+                    Ok(summary) => executed_summaries.push(summary),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::OpenApp { command, args } => {
+                match open_app_smart(command, args, &desktop_ctx) {
+                    Ok(summary) => executed_summaries.push(summary),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::CloseApp { process_name } => {
+                match close_app_smart(process_name) {
+                    Ok(summary) => executed_summaries.push(summary),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::VolumeControl { action, percent } => {
+                match volume_control(action, *percent) {
+                    Ok(summary) => executed_summaries.push(summary),
+                    Err(err) => action_errors.push(err),
+                }
+            }
+            AssistantToolCall::MediaControl { action } => match media_control(action) {
+                Ok(summary) => executed_summaries.push(summary),
+                Err(err) => action_errors.push(err),
+            },
+            AssistantToolCall::SystemInfo { topic } => {
+                let info = read_system_info(topic);
+                executed_summaries.push(info.clone());
+                info_readouts.push(info);
+            }
+            AssistantToolCall::ShowHud => {
+                show_companion_only(&app_handle);
+                executed_summaries.push("Shown floating HUD orb".to_string());
+            }
+            AssistantToolCall::HideHud => {
+                hide_companion(&app_handle);
+                executed_summaries.push("Hidden floating HUD orb".to_string());
+            }
+            AssistantToolCall::OpenMainWindow => {
+                show_main_window(&app_handle);
+                executed_summaries.push("Opened Jarvis window".to_string());
+            }
+            AssistantToolCall::Sleep => {
+                dismiss_to_sleep = true;
+                executed_summaries.push("Going to sleep".to_string());
+            }
+            AssistantToolCall::ClearMemory => {
+                should_clear_memory = true;
+                executed_summaries.push("Cleared conversation memory".to_string());
+            }
+        }
+    }
+
+    let mut spoken = initial_reply;
+    if !info_readouts.is_empty() {
+        let extra = info_readouts.join(" ");
+        if spoken.is_empty() {
+            spoken = extra;
+        } else if !spoken.contains(&extra) {
+            spoken = format!("{spoken} {extra}");
+        }
+    }
+    if !action_errors.is_empty() {
+        let summary = action_errors.join(". ");
+        warn!(
+            target: "jarvis::providers",
+            errors = %summary,
+            "one or more requested actions failed"
+        );
+        if executed_summaries.is_empty() {
+            // Never claim we started/completed an action when every action failed (`FR-13`).
+            spoken = summary;
+        } else if spoken.is_empty() {
+            spoken = format!("I ran into an issue: {summary}.");
+        } else {
+            spoken = format!("{spoken} However, {summary}.");
+        }
+    }
+
+    if let Ok(mut mem) = memory_ref.lock() {
+        if should_clear_memory {
+            mem.clear();
+        } else {
+            mem.push_turn(&heard, &spoken, executed_summaries.clone());
+        }
+    }
+
+    let _ = app_handle.emit(
+        ASSISTANT_ACTIVITY_EVENT,
+        AssistantActivityEvent {
+            heard,
+            reply: spoken.clone(),
+            actions: executed_summaries,
+            errors: action_errors,
+        },
+    );
+
+    if spoken.is_empty() {
+        if dismiss_to_sleep {
+            runtime.dispatch(&app_handle, FsmEvent::Stop);
+        } else {
+            runtime.dispatch(
+                &app_handle,
+                FsmEvent::Preview(AssistantState::Listening {
+                    source: ActivationSource::WakeWord,
+                    greeting: String::new(),
+                }),
+            );
+        }
+        return;
+    }
+
+    if let Err(tts_err) = runtime.speak_with_dismiss(&app_handle, spoken, dismiss_to_sleep) {
+        warn!(
+            target: "jarvis::providers",
+            error = %tts_err,
+            "failed to speak reply via Piper TTS"
+        );
+        if dismiss_to_sleep {
+            runtime.dispatch(&app_handle, FsmEvent::Stop);
+        } else {
+            runtime.dispatch(&app_handle, FsmEvent::Fault(tts_err));
+        }
     }
 }
 
@@ -606,6 +1133,7 @@ pub fn run() {
             // Pre-warm the wake greeting and already-listening reply in RAM so both speak immediately.
             runtime.prewarm_voice_phrases(&cfg);
             runtime.start_awake_reminder_loop(handle.clone());
+            runtime.browser_bridge().start();
 
             // Honor persisted opt-in wake_word_enabled only if models/runtime are genuinely ready.
             if cfg.wake_word_enabled {
@@ -638,9 +1166,26 @@ pub fn run() {
             commands::move_floating_orb_by,
             commands::set_floating_orb_size,
             commands::save_orb_geometry,
+            commands::hide_floating_orb,
+            commands::list_provider_models,
+            commands::set_provider_api_key,
+            commands::clear_provider_api_key,
+            commands::test_provider_connection,
+            commands::clear_conversation,
+            commands::open_browser_extension_folder,
             commands::open_main_window,
             commands::quit_app,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Jarvis");
+        .build(tauri::generate_context!())
+        .expect("error while building Jarvis")
+        .run(|app_handle, event| {
+            // Keep the lightweight Rust tray & voice service running with ZERO WebView
+            // windows open when the user closes the main window in background mode (`ADR-UI-06`).
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                let runtime = app_handle.state::<AppRuntime>();
+                if !runtime.is_quitting() && runtime.config_snapshot().run_in_background {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

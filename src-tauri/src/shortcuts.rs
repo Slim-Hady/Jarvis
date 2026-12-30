@@ -424,9 +424,9 @@ fn words_fuzzy_equal(heard: &str, target: &str) -> bool {
     if heard == target {
         return true;
     }
-    // Common STT phonetic confusions for proper noun "jarvis" on accented speech.
-    if target == "jarvis"
-        && matches!(
+    // Common STT phonetic homophones for proper noun "jarvis" and short command words.
+    let phonetic_match = match target {
+        "jarvis" => matches!(
             heard,
             "javis"
                 | "jarvas"
@@ -441,8 +441,14 @@ fn words_fuzzy_equal(heard: &str, target: &str) -> bool {
                 | "java"
                 | "javas"
                 | "charles"
-        )
-    {
+        ),
+        "show" => matches!(heard, "sure" | "shaw" | "shoe" | "shu" | "shoo" | "chu"),
+        "hide" => matches!(heard, "high" | "height" | "hyde" | "hides"),
+        "sleep" => matches!(heard, "slip" | "asleep"),
+        "off" => matches!(heard, "of" | "oft"),
+        _ => false,
+    };
+    if phonetic_match {
         return true;
     }
     let max_len = heard.len().max(target.len());

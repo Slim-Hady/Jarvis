@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  ASSISTANT_ACTIVITY_EVENT,
   ASSISTANT_STATE_EVENT,
   CONFIG_UPDATED_EVENT,
   DOWNLOAD_PROGRESS_EVENT,
@@ -10,9 +11,12 @@ import {
   type AppSnapshot,
   type AssetFolderKind,
   type AssetsInventory,
+  type AssistantActivityEvent,
   type AssistantState,
   type ConfigPatch,
   type DownloadProgressEvent,
+  type ProviderProfile,
+  type ProviderTestResult,
   type SttTranscriptEvent,
 } from "../types";
 
@@ -34,6 +38,8 @@ export function useJarvisRuntime() {
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadProgressEvent | null>(null);
   const [lastHeard, setLastHeard] = useState<SttTranscriptEvent | null>(null);
+  const [lastActivity, setLastActivity] =
+    useState<AssistantActivityEvent | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -81,11 +87,19 @@ export function useJarvisRuntime() {
       }
     );
 
+    const unlistenActivity = listen<AssistantActivityEvent>(
+      ASSISTANT_ACTIVITY_EVENT,
+      (event) => {
+        setLastActivity(event.payload);
+      }
+    );
+
     return () => {
       void unlistenState.then((fn) => fn());
       void unlistenConfig.then((fn) => fn());
       void unlistenDownload.then((fn) => fn());
       void unlistenTranscript.then((fn) => fn());
+      void unlistenActivity.then((fn) => fn());
     };
   }, [reload]);
 
@@ -245,6 +259,87 @@ export function useJarvisRuntime() {
     }
   }, []);
 
+  const listProviderModels = useCallback(
+    async (
+      providerId: string,
+      profileOverride?: ProviderProfile
+    ): Promise<string[]> => {
+      return await invoke<string[]>("list_provider_models", {
+        providerId,
+        profileOverride: profileOverride ?? null,
+      });
+    },
+    []
+  );
+
+  const saveProviderApiKey = useCallback(
+    async (providerId: string, apiKey: string) => {
+      setSaving(true);
+      setNotice(null);
+      try {
+        await invoke("set_provider_api_key", { providerId, apiKey });
+        const fresh = await invoke<AppSnapshot>("get_snapshot");
+        setSnapshot(fresh);
+        setNotice({
+          tone: "success",
+          text: "API key saved securely in your OS Keyring.",
+        });
+      } catch (err) {
+        setNotice({ tone: "error", text: String(err) });
+        throw err;
+      } finally {
+        setSaving(false);
+      }
+    },
+    []
+  );
+
+  const clearProviderApiKey = useCallback(async (providerId: string) => {
+    setSaving(true);
+    setNotice(null);
+    try {
+      await invoke("clear_provider_api_key", { providerId });
+      const fresh = await invoke<AppSnapshot>("get_snapshot");
+      setSnapshot(fresh);
+      setNotice({
+        tone: "info",
+        text: "API key removed from your OS Keyring.",
+      });
+    } catch (err) {
+      setNotice({ tone: "error", text: String(err) });
+    } finally {
+      setSaving(false);
+    }
+  }, []);
+
+  const testProviderConnection = useCallback(
+    async (providerId?: string): Promise<ProviderTestResult> => {
+      setNotice(null);
+      const res = await invoke<ProviderTestResult>("test_provider_connection", {
+        providerId: providerId ?? null,
+      });
+      setNotice({
+        tone: res.ok ? "success" : "error",
+        text: res.detail,
+      });
+      return res;
+    },
+    []
+  );
+
+  const clearConversation = useCallback(async () => {
+    await invoke("clear_conversation");
+    setNotice({ tone: "info", text: "Active voice conversation memory cleared." });
+  }, []);
+
+  const openBrowserExtensionFolder = useCallback(async () => {
+    try {
+      await invoke("open_browser_extension_folder");
+    } catch (err) {
+      setNotice({ tone: "error", text: String(err) });
+    }
+  }, []);
+
   const quitApp = useCallback(async () => {
     await invoke("quit_app");
   }, []);
@@ -259,6 +354,7 @@ export function useJarvisRuntime() {
     downloading,
     downloadProgress,
     lastHeard,
+    lastActivity,
     applyPatch,
     toggleWakeWord,
     triggerPushToTalk,
@@ -270,6 +366,13 @@ export function useJarvisRuntime() {
     testGreeting,
     testShortcut,
     resetDefaultShortcuts,
+    listProviderModels,
+    saveProviderApiKey,
+    clearProviderApiKey,
+    testProviderConnection,
+    clearConversation,
+    openBrowserExtensionFolder,
+    reload,
     quitApp,
   };
 }

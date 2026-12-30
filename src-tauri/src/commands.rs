@@ -10,10 +10,16 @@ use tracing::{info, warn};
 
 use crate::audio::capture::InputDevice;
 use crate::audio::downloader::{download_default_assets as run_download, DOWNLOAD_PROGRESS_EVENT};
+use crate::browser_bridge::BrowserBridgeStatus;
 use crate::config::{scan_assets, AppConfig, AssetsInventory, ConfigPatch};
+use crate::providers::keyring::{delete_provider_secret, store_provider_secret};
+use crate::providers::{
+    list_models_for_profile, test_provider_profile, ProviderKind, ProviderProfile,
+    ProviderTestResult,
+};
 use crate::state::{ActivationSource, AssistantState, FsmEvent};
 use crate::window::{
-    get_orb_geometry as read_orb_geometry, move_floating_orb_by as move_orb_by,
+    get_orb_geometry as read_orb_geometry, hide_companion, move_floating_orb_by as move_orb_by,
     open_folder_in_file_manager, save_orb_geometry as persist_orb_geometry,
     set_floating_orb_size as resize_orb, show_main_window, shutdown_app, OrbGeometry,
 };
@@ -30,6 +36,10 @@ pub struct AppSnapshot {
     pub tts_ready: bool,
     pub kws_ready: bool,
     pub input_devices: Vec<InputDevice>,
+    /// IDs of provider profiles that currently have an API key saved in the OS Secure Keyring.
+    pub configured_provider_keys: Vec<String>,
+    /// Live loopback Browser Bridge extension connection status.
+    pub browser_bridge: BrowserBridgeStatus,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -211,6 +221,90 @@ pub fn set_floating_orb_size(app: AppHandle, size: u32) -> OrbGeometry {
 #[tauri::command]
 pub fn save_orb_geometry(app: AppHandle) -> Result<OrbGeometry, String> {
     persist_orb_geometry(&app)
+}
+
+#[tauri::command]
+pub fn hide_floating_orb(app: AppHandle) {
+    info!(target: "jarvis::ipc", "command: hide_floating_orb");
+    hide_companion(&app);
+}
+
+#[tauri::command]
+pub async fn list_provider_models(
+    runtime: State<'_, AppRuntime>,
+    provider_id: String,
+    profile_override: Option<ProviderProfile>,
+) -> Result<Vec<String>, String> {
+    info!(target: "jarvis::ipc", provider_id = %provider_id, "command: list_provider_models");
+    let profile = match profile_override {
+        Some(p) => p,
+        None => {
+            let cfg = runtime.config_snapshot();
+            cfg.providers
+                .into_iter()
+                .find(|p| p.id == provider_id)
+                .ok_or_else(|| format!("Provider '{provider_id}' not found."))?
+        }
+    };
+    list_models_for_profile(&profile).await
+}
+
+#[tauri::command]
+pub fn set_provider_api_key(
+    runtime: State<'_, AppRuntime>,
+    provider_id: String,
+    api_key: String,
+) -> Result<(), String> {
+    info!(target: "jarvis::ipc", provider_id = %provider_id, "command: set_provider_api_key");
+    let cfg = runtime.config_snapshot();
+    if let Some(p) = cfg.providers.iter().find(|p| p.id == provider_id) {
+        if p.kind == ProviderKind::Opencode {
+            return Err(
+                "OpenCode uses its own local login (`opencode auth login`), not an API key in Jarvis."
+                    .to_string(),
+            );
+        }
+        return store_provider_secret(&p.id, &p.name, &api_key);
+    }
+    store_provider_secret(&provider_id, &provider_id, &api_key)
+}
+
+#[tauri::command]
+pub fn clear_provider_api_key(provider_id: String) -> Result<(), String> {
+    info!(target: "jarvis::ipc", provider_id = %provider_id, "command: clear_provider_api_key");
+    delete_provider_secret(&provider_id)
+}
+
+#[tauri::command]
+pub async fn test_provider_connection(
+    runtime: State<'_, AppRuntime>,
+    provider_id: Option<String>,
+) -> Result<ProviderTestResult, String> {
+    info!(target: "jarvis::ipc", ?provider_id, "command: test_provider_connection");
+    let cfg = runtime.config_snapshot();
+    let profile = match provider_id {
+        Some(id) => cfg
+            .providers
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| format!("Provider '{id}' not found."))?,
+        None => cfg.active_provider_profile(),
+    };
+    let work_dir = runtime.paths().root_dir.join("sessions");
+    test_provider_profile(&profile, &work_dir).await
+}
+
+#[tauri::command]
+pub fn clear_conversation(runtime: State<'_, AppRuntime>) {
+    info!(target: "jarvis::ipc", "command: clear_conversation");
+    runtime.clear_conversation();
+}
+
+#[tauri::command]
+pub fn open_browser_extension_folder(runtime: State<'_, AppRuntime>) -> Result<(), String> {
+    info!(target: "jarvis::ipc", "command: open_browser_extension_folder");
+    open_folder_in_file_manager(runtime.browser_bridge().extension_dir())
 }
 
 #[tauri::command]

@@ -10,8 +10,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
+use crate::audio::stt::{SttEngineKind, DEFAULT_STT_SILENCE_MS};
 use crate::audio::tts::{discover_voices, VoicePack};
 use crate::audio::wake_word::{inspect_kws_model, KwsModelStatus};
+use crate::providers::{
+    default_provider_profiles, sanitize_provider_profiles, ProviderKind, ProviderProfile,
+};
 use crate::shortcuts::{
     default_shortcuts, sanitize_shortcuts, sync_builtin_phrases_on_rename, VoiceShortcut,
     BUILTIN_SLEEP_ID,
@@ -51,6 +55,26 @@ pub struct AppConfig {
     pub orb_y: Option<i32>,
     /// Editable built-in and custom voice shortcuts recognized locally on CPU while awake.
     pub shortcuts: Vec<VoiceShortcut>,
+    /// User-managed list of AI providers (OpenCode, Groq, Local, or custom OpenAI-compatible).
+    /// Never holds API keys (`FR-23`).
+    pub providers: Vec<ProviderProfile>,
+    /// ID of the currently active provider inside `providers`.
+    pub active_provider_id: String,
+    /// Speech-to-text backend while awake (`offline` = local Whisper, `groq_whisper` = cloud Whisper Large v3 Turbo with 0 MB local STT RAM).
+    pub stt_engine: SttEngineKind,
+    /// Silence pause duration (ms) before finalizing a spoken utterance (`500..=2500`, default `1200`).
+    pub stt_silence_ms: u32,
+    /// Legacy compatibility fields (migrated into `providers` automatically if present).
+    #[serde(default, skip_serializing)]
+    pub active_provider: Option<ProviderKind>,
+    #[serde(default, skip_serializing)]
+    pub opencode_model: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub groq_model: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub local_base_url: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub local_model: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -73,6 +97,15 @@ impl Default for AppConfig {
             orb_size: ORB_SIZE_DEFAULT,
             orb_x: None,
             orb_y: None,
+            providers: default_provider_profiles(),
+            active_provider_id: "opencode".to_string(),
+            stt_engine: SttEngineKind::Offline,
+            stt_silence_ms: DEFAULT_STT_SILENCE_MS,
+            active_provider: None,
+            opencode_model: None,
+            groq_model: None,
+            local_base_url: None,
+            local_model: None,
         }
     }
 }
@@ -166,6 +199,21 @@ impl AppConfig {
             .collect()
     }
 
+    /// Returns the active [`ProviderProfile`], falling back cleanly to the first configured entry.
+    pub fn active_provider_profile(&self) -> ProviderProfile {
+        if let Some(found) = self
+            .providers
+            .iter()
+            .find(|p| p.id == self.active_provider_id)
+        {
+            return found.clone();
+        }
+        self.providers
+            .first()
+            .cloned()
+            .unwrap_or_else(|| default_provider_profiles().remove(0))
+    }
+
     /// Normalizes whitespace and ensures required fields stay non-empty.
     pub fn sanitize(&mut self) {
         self.assistant_name = self.assistant_name.trim().to_string();
@@ -200,6 +248,51 @@ impl AppConfig {
 
         self.input_device = self.input_device.trim().to_string();
         self.orb_size = self.orb_size.clamp(ORB_SIZE_MIN, ORB_SIZE_MAX);
+        self.stt_silence_ms = self.stt_silence_ms.clamp(500, 2500);
+
+        // One-time migration from legacy flat provider fields if present on disk.
+        if self.providers.is_empty() {
+            self.providers = default_provider_profiles();
+        }
+        if let Some(m) = self.opencode_model.take() {
+            if let Some(p) = self.providers.iter_mut().find(|p| p.id == "opencode") {
+                if !m.trim().is_empty() {
+                    p.model = m;
+                }
+            }
+        }
+        if let Some(m) = self.groq_model.take() {
+            if let Some(p) = self.providers.iter_mut().find(|p| p.id == "groq") {
+                if !m.trim().is_empty() {
+                    p.model = m;
+                }
+            }
+        }
+        if let Some(u) = self.local_base_url.take() {
+            if let Some(p) = self.providers.iter_mut().find(|p| p.id == "local") {
+                if !u.trim().is_empty() {
+                    p.base_url = u;
+                }
+            }
+        }
+        if let Some(m) = self.local_model.take() {
+            if let Some(p) = self.providers.iter_mut().find(|p| p.id == "local") {
+                if !m.trim().is_empty() {
+                    p.model = m;
+                }
+            }
+        }
+        if let Some(legacy_kind) = self.active_provider.take() {
+            if let Some(found) = self.providers.iter().find(|p| p.kind == legacy_kind) {
+                self.active_provider_id = found.id.clone();
+            }
+        }
+
+        sanitize_provider_profiles(&mut self.providers);
+        if !self.providers.iter().any(|p| p.id == self.active_provider_id) {
+            self.active_provider_id = self.providers[0].id.clone();
+        }
+
         sanitize_shortcuts(&mut self.shortcuts, &self.assistant_name);
     }
 
@@ -251,6 +344,18 @@ impl AppConfig {
         if let Some(v) = patch.orb_y {
             self.orb_y = Some(v);
         }
+        if let Some(v) = patch.providers {
+            self.providers = v;
+        }
+        if let Some(v) = patch.active_provider_id {
+            self.active_provider_id = v;
+        }
+        if let Some(v) = patch.stt_engine {
+            self.stt_engine = v;
+        }
+        if let Some(v) = patch.stt_silence_ms {
+            self.stt_silence_ms = v;
+        }
         if let Some(v) = patch.shortcuts {
             self.shortcuts = v;
         } else if self.assistant_name.trim() != old_assistant.trim() {
@@ -283,6 +388,10 @@ pub struct ConfigPatch {
     pub orb_x: Option<i32>,
     pub orb_y: Option<i32>,
     pub shortcuts: Option<Vec<VoiceShortcut>>,
+    pub providers: Option<Vec<ProviderProfile>>,
+    pub active_provider_id: Option<String>,
+    pub stt_engine: Option<SttEngineKind>,
+    pub stt_silence_ms: Option<u32>,
 }
 
 /// Canonical folder layout under `~/.local/share/jarvis/` (Linux) or `%APPDATA%/jarvis/` (Windows).

@@ -10,7 +10,7 @@ Person(user, "User", "Interacts by voice, push-to-talk, or text.")
 
 System_Boundary(jarvis_system, "Jarvis") {
     Container(companion_ui, "Floating HUD Orb", "Opt-in Desktop Orb", "Optional floating orbital HUD (off by default).")
-    Container(workspace_ui, "Control Workspace", "Desktop App", "Collapsible sidebar, Home HUD, chat, and settings.")
+    Container(workspace_ui, "Control Workspace", "Desktop App", "Collapsible sidebar, voice Home HUD, and settings.")
     Container(voice_service, "Voice Service", "Audio Pipeline", "Wake-word detection, speech-to-text, and text-to-speech.")
     Container(core_engine, "Core Engine", "Application Backend", "State machine, routing, skills, safety gate, and execution.")
 
@@ -26,7 +26,7 @@ System_Ext(keyring, "OS Credential Store", "Encrypted API keys only.")
 
 Rel(user, voice_service, "Voice input / audio output")
 Rel(user, companion_ui, "Optional HUD visual / Stop")
-Rel(user, workspace_ui, "Home HUD / chat / settings")
+Rel(user, workspace_ui, "Home HUD & settings")
 
 Rel(voice_service, core_engine, "Wake events & transcripts", "In-process")
 Rel(companion_ui, core_engine, "Stop & state events", "IPC")
@@ -40,6 +40,6 @@ Rel(core_engine, keyring, "API keys", "Keyring API")
 
 Rel(core_engine, ai_providers, "Prompts & streaming", "HTTPS / Local")
 Rel(core_engine, coding_agent, "Coding workflows", "Local API")
-Rel(core_engine, host_os, "Actions & verification", "OS APIs")
+Rel(core_engine, host_os, "Actions, telemetry & browser bridge", "OS APIs / WS")
 
 @enduml

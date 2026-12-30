@@ -52,7 +52,7 @@ pub trait TtsEngine: Send + Sync {
 | --- | --- | --- | --- | --- |
 | Sherpa-ONNX KWS Zipformer 3.3M | `k2-fsa/sherpa-onnx` releases | Apache-2.0 | ~15 MB | `models/kws/` |
 | OpenWakeWord `hey_jarvis_v0.1` | `dscripka/openWakeWord` v0.5.1 | Apache-2.0 | ~3.6 MB | `models/oww/` |
-| Silero VAD + Moonshine Base `int8` STT | `k2-fsa/sherpa-onnx` `asr-models` | MIT | ~250 MB | `models/stt/` |
+| Silero VAD + Whisper `base.en` (`int8`) STT | `k2-fsa/sherpa-onnx` `asr-models` | MIT | ~85 MB (int8) | `models/stt/` |
 | Piper `en_US-ryan-medium` | `huggingface.co/rhasspy/piper-voices` (`en/en_US/ryan/medium`) | MIT | ~63 MB | `voices/en_US-ryan-medium/` |
 
 Settings exposes **Download Default Assets** (with progress events) and

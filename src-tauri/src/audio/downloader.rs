@@ -34,8 +34,8 @@ const SHERPA_RUNTIME_LINUX_X64_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.23/sherpa-onnx-v1.12.23-linux-x64-shared.tar.bz2";
 const SILERO_VAD_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
-const MOONSHINE_BASE_ARCHIVE_URL: &str =
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-en-int8.tar.bz2";
+const WHISPER_BASE_EN_ARCHIVE_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.en.tar.bz2";
 
 /// Progress event emitted to the frontend during asset downloads.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -208,30 +208,32 @@ where
     }
 
     if resolve_stt_files(&paths.models_dir).is_none() {
-        let archive_path = paths
-            .models_dir
-            .join("sherpa-onnx-moonshine-base-en-int8.tar.bz2");
+        let archive_path = paths.models_dir.join("sherpa-onnx-whisper-base.en.tar.bz2");
         download_file_atomic(
             &client,
-            MOONSHINE_BASE_ARCHIVE_URL,
+            WHISPER_BASE_EN_ARCHIVE_URL,
             &archive_path,
-            "moonshine_stt",
-            "Downloading Moonshine Base STT (~250 MB)...",
+            "whisper_stt",
+            "Downloading Whisper base.en STT...",
             &on_progress,
         )
         .await?;
 
         on_progress(DownloadProgressEvent {
-            asset: "moonshine_stt".to_string(),
+            asset: "whisper_stt".to_string(),
             status: "extracting".to_string(),
             downloaded_bytes: 0,
             total_bytes: None,
             percent: 98,
-            message: "Extracting Moonshine Base STT model...".to_string(),
+            message: "Extracting Whisper base.en int8 STT model...".to_string(),
         });
 
         extract_tar_archive(&archive_path, &stt_dir, true)?;
         let _ = fs::remove_file(&archive_path).await;
+        // Remove large fp32 copies so only lightweight ~85 MB int8 files remain on disk.
+        let extracted = stt_dir.join("sherpa-onnx-whisper-base.en");
+        let _ = fs::remove_file(extracted.join("base.en-encoder.onnx")).await;
+        let _ = fs::remove_file(extracted.join("base.en-decoder.onnx")).await;
     }
 
     on_progress(DownloadProgressEvent {
@@ -240,7 +242,7 @@ where
         downloaded_bytes: 0,
         total_bytes: None,
         percent: 100,
-        message: "Offline voice, wake-word, and Moonshine STT models are ready.".to_string(),
+        message: "Offline voice, wake-word, and Whisper base.en STT models are ready.".to_string(),
     });
 
     info!(target: "jarvis::downloader", "default offline assets and runtimes ready");

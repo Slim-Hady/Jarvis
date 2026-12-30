@@ -7,7 +7,7 @@ skinparam ranksep 55
 
 title Component Diagram — Core Engine
 
-Container(ui, "UI Layer", "Desktop App + Opt-in Orb", "Displays Home HUD, chat, and confirmations.")
+Container(ui, "UI Layer", "Desktop App + Opt-in Orb", "Displays voice Home HUD, settings, and confirmations.")
 Container(voice, "Voice Service", "Audio Pipeline", "Wake-word, STT, and TTS.")
 
 Container_Boundary(core, "Core Engine") {

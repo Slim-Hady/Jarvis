@@ -44,31 +44,29 @@
   color: #f87171;
 }
 
-.ring-outer {
-  transform-origin: 150px 150px;
-  animation: orbSpinCW 26s linear infinite;
-}
-
-.ring-mid {
-  transform-origin: 150px 150px;
-  animation: orbSpinCCW 16s linear infinite;
-}
-
+/* Pause all SVG animations in sleeping & listening -> 0% WebKitGTK idle CPU */
+.ring-outer,
+.ring-mid,
 .ring-inner {
   transform-origin: 150px 150px;
-  animation: orbSpinCW 11s linear infinite;
 }
 
-.core-state-listening .ring-mid,
 .core-state-thinking .ring-mid,
 .core-state-speaking .ring-mid {
-  animation-duration: 5s;
+  animation: orbSpinCCW 7s linear infinite;
 }
 
-.core-state-listening .core-center,
+.core-state-speaking .ring-outer {
+  animation: orbSpinCW 20s linear infinite;
+}
+
+.core-state-speaking .ring-inner {
+  animation: orbSpinCW 10s linear infinite;
+}
+
 .core-state-speaking .core-center {
   transform-origin: 150px 150px;
-  animation: orbCorePulse 1.2s ease-in-out infinite;
+  animation: orbCorePulse 1.1s ease-in-out infinite;
 }
 
 .hud-wave-bars .wave-bar {
@@ -77,9 +75,9 @@
   transition: opacity 0.25s ease;
 }
 
+/* Keep waveform bars crisp & static while Listening (0 extra CPU) and animate vigorously while Speaking */
 .hud-wave-bars.listening .wave-bar {
   opacity: 0.55;
-  animation: orbWaveSoft 1.1s ease-in-out infinite;
 }
 
 .hud-wave-bars.talking .wave-bar {

@@ -29,8 +29,12 @@ use tracing::{debug, error, info, warn};
 
 use crate::audio::capture::{MicCaptureStream, CHUNK_SAMPLES, TARGET_SAMPLE_RATE};
 use crate::audio::openwakeword::{resolve_oww_files, supports_oww_phrase, OpenWakeWordEngine};
-use crate::audio::stt::{resolve_stt_files, NativeMoonshineStt};
-use crate::audio::tts::{discover_voices, PiperTtsEngine, PlaybackHandle};
+use crate::audio::stt::{
+    resolve_stt_files, resolve_vad_model, NativeMoonshineStt, SttEngineKind, SttLoadOptions,
+};
+use crate::audio::tts::{
+    discover_voices, split_sentences_for_streaming, PiperTtsEngine, PlaybackHandle,
+};
 use crate::audio::wake_word::SherpaKwsEngine;
 use crate::shortcuts::{match_transcript_to_shortcut, matches_phrase_fuzzy};
 
@@ -99,6 +103,7 @@ impl AudioService {
         kws_dir: &Path,
         phrase: &str,
         live_shortcuts: Arc<RwLock<Vec<(String, String)>>>,
+        stt_options: SttLoadOptions,
         input_device: Option<&str>,
         audio_gate: Arc<AtomicU8>,
         on_wake: FWake,
@@ -144,31 +149,16 @@ impl AudioService {
                 Box::new(kws)
             };
 
-        // Prefer Silero VAD + Moonshine Base (int8) local STT for awake shortcuts:
-        // far higher accuracy across accents and ~30-45 ms inference on desktop CPUs.
-        // Automatically falls back to Sherpa-ONNX KWS if models/stt/ is not downloaded yet.
-        let mut moonshine_stt: Option<NativeMoonshineStt> =
-            if resolve_stt_files(models_dir).is_some() {
-                match NativeMoonshineStt::load(models_dir) {
-                    Ok(stt) => {
-                        info!(
-                            target: "jarvis::audio",
-                            shortcuts = initial_shortcuts.len(),
-                            "using Silero VAD + Moonshine STT for awake voice commands"
-                        );
-                        Some(stt)
-                    }
-                    Err(err) => {
-                        warn!(target: "jarvis::audio", error = %err, "Moonshine STT load failed; falling back to KWS shortcuts");
-                        None
-                    }
-                }
-            } else {
-                None
-            };
+        // Offline STT (Whisper) or VAD-only Groq Whisper STT is loaded ON-DEMAND only when Jarvis wakes,
+        // and immediately unloaded on Sleeping so standby RAM stays tiny.
+        let models_dir_owned = models_dir.to_path_buf();
+        let stt_available = match stt_options.engine {
+            SttEngineKind::GroqWhisper => resolve_vad_model(&models_dir_owned).is_some(),
+            SttEngineKind::Offline => resolve_stt_files(&models_dir_owned).is_some(),
+        };
 
         let mut shortcuts_engine: Option<SherpaKwsEngine> =
-            if moonshine_stt.is_some() || initial_shortcuts.is_empty() {
+            if stt_available || initial_shortcuts.is_empty() {
                 None
             } else {
                 match SherpaKwsEngine::load_labeled_phrases(
@@ -210,7 +200,8 @@ impl AudioService {
             target: "jarvis::audio",
             sample_rate = TARGET_SAMPLE_RATE,
             chunk_samples = CHUNK_SAMPLES,
-            "wake-word capture loop started"
+            stt_on_demand = stt_available,
+            "wake-word capture loop started (low-RAM standby)"
         );
 
         let join = thread::Builder::new()
@@ -219,6 +210,7 @@ impl AudioService {
                 let mut prev_gate = AUDIO_GATE_SLEEPING;
                 let mut post_speech_cooldown: u8 = 0;
                 let mut boosted: Vec<f32> = Vec::with_capacity(CHUNK_SAMPLES);
+                let mut active_stt: Option<NativeMoonshineStt> = None;
 
                 while !worker_stop.load(Ordering::SeqCst) {
                     match rx.recv() {
@@ -229,22 +221,77 @@ impl AudioService {
 
                             let gate = audio_gate.load(Ordering::SeqCst);
 
+                            // Siri-style RAM lifecycle:
+                            // - Sleeping: immediately unload heavy STT model (~630 MB freed!)
+                            // - Awake (Speaking/Listening): load STT on-demand during greeting!
+                            if gate == AUDIO_GATE_SLEEPING {
+                                if active_stt.take().is_some() {
+                                    #[cfg(target_os = "linux")]
+                                    {
+                                        unsafe extern "C" {
+                                            fn malloc_trim(pad: usize) -> i32;
+                                        }
+                                        unsafe {
+                                            malloc_trim(0);
+                                        }
+                                    }
+                                    info!(
+                                        target: "jarvis::stt",
+                                        "unloaded offline STT on sleep and returned RAM to OS"
+                                    );
+                                }
+                            } else if stt_available && active_stt.is_none() {
+                                let mut opts = stt_options.clone();
+                                let mut hints: Vec<String> = vec![wake_phrase_owned.clone()];
+                                if let Ok(sc) = live_shortcuts.read() {
+                                    for (_, p) in sc.iter() {
+                                        hints.push(p.clone());
+                                    }
+                                }
+                                hints.extend([
+                                    "Firefox".to_string(),
+                                    "new tab".to_string(),
+                                    "terminal".to_string(),
+                                    "VS Code".to_string(),
+                                ]);
+                                opts.prompt_hints = hints.join(", ");
+                                match NativeMoonshineStt::load_with_options(
+                                    &models_dir_owned,
+                                    opts,
+                                ) {
+                                    Ok(stt) => {
+                                        active_stt = Some(stt);
+                                        // Drain stale chunks queued while STT loaded so old audio isn't transcribed.
+                                        while rx.try_recv().is_ok() {}
+                                    }
+                                    Err(err) => {
+                                        warn!(
+                                            target: "jarvis::stt",
+                                            error = %err,
+                                            "failed to load on-demand STT"
+                                        );
+                                    }
+                                }
+                            }
+
                             // Pause all voice detection while Jarvis is actively speaking
-                            // (+600 ms echo cooldown after speech ends) so speakers never self-trigger.
+                            // (+200 ms echo cooldown after speech ends) so speakers never self-trigger.
                             if gate == AUDIO_GATE_SPEAKING {
                                 prev_gate = AUDIO_GATE_SPEAKING;
                                 continue;
                             }
 
                             if prev_gate == AUDIO_GATE_SPEAKING {
+                                // Drain any buffered audio captured during TTS playback.
+                                while rx.try_recv().is_ok() {}
                                 engine.reset();
-                                if let Some(ref mut stt) = moonshine_stt {
+                                if let Some(ref mut stt) = active_stt {
                                     stt.reset();
                                 }
                                 if let Some(ref mut skws) = shortcuts_engine {
                                     skws.reset();
                                 }
-                                post_speech_cooldown = 2; // ~200 ms echo decay
+                                post_speech_cooldown = 1; // ~100 ms echo decay without clipping next utterance
                                 prev_gate = gate;
                             }
 
@@ -256,7 +303,7 @@ impl AudioService {
                             // When freshly entering Listening from Sleeping, reset awake recognizers
                             // so trailing wake-word audio doesn't linger.
                             if gate == AUDIO_GATE_LISTENING && prev_gate != AUDIO_GATE_LISTENING {
-                                if let Some(ref mut stt) = moonshine_stt {
+                                if let Some(ref mut stt) = active_stt {
                                     stt.reset();
                                 }
                                 if let Some(ref mut skws) = shortcuts_engine {
@@ -265,10 +312,10 @@ impl AudioService {
                             }
                             prev_gate = gate;
 
-                            // 1. While awake (Listening): run fast local Silero VAD + Moonshine STT
+                            // 1. While awake (Listening): run fast local Silero VAD + Parakeet/Moonshine STT
                             //    (or fallback KWS if STT models aren't downloaded yet).
                             if gate == AUDIO_GATE_LISTENING {
-                                if let Some(ref mut stt) = moonshine_stt {
+                                if let Some(ref mut stt) = active_stt {
                                     if let Ok(transcripts) = stt.accept_samples(&chunk) {
                                         let current_shortcuts = live_shortcuts
                                             .read()
@@ -450,32 +497,63 @@ impl AudioService {
         thread::Builder::new()
             .name("jarvis-tts-speak".to_string())
             .spawn(move || {
-                // Fast path: reuse cached speech PCM in RAM (0 ms synthesis latency).
+                // Fast path: reuse cached short phrase PCM in RAM (0 ms synthesis latency).
                 let cache_key = (voice_key, text.clone());
                 let cached = speech_cache
                     .lock()
                     .ok()
                     .and_then(|guard| guard.get(&cache_key).cloned());
 
-                let audio_result = match cached {
-                    Some(hit) => {
-                        debug!(target: "jarvis::audio", "playing cached speech from RAM");
-                        Ok(hit)
-                    }
-                    None => {
-                        debug!(target: "jarvis::audio", chars = text.len(), "synthesizing speech");
-                        let res = engine.synthesize(&text);
-                        if let Ok((ref samples, sr)) = res {
-                            if let Ok(mut guard) = speech_cache.lock() {
-                                if guard.len() >= 24 {
-                                    guard.clear();
-                                }
-                                guard.insert(cache_key, (samples.clone(), sr));
-                            }
+                if let Some((samples, sample_rate)) = cached {
+                    debug!(target: "jarvis::audio", "playing cached speech from RAM");
+                    on_start();
+                    match playback.play_blocking(&samples, sample_rate) {
+                        Ok(was_cancelled) => on_done(was_cancelled),
+                        Err(err) => {
+                            warn!(target: "jarvis::audio", error = %err, "audio playback failed");
+                            on_error(err);
                         }
-                        res
                     }
-                };
+                    return;
+                }
+
+                // Multi-sentence streaming path (`P-4`): synthesize sentence #1 and start
+                // speaking immediately while Piper synthesizes remaining sentences in parallel.
+                let sentences = split_sentences_for_streaming(&text);
+                if sentences.len() > 1 {
+                    let (tx, rx) = std::sync::mpsc::sync_channel(2);
+                    let synth_engine = engine;
+                    let _ = thread::Builder::new()
+                        .name("jarvis-tts-synth".to_string())
+                        .spawn(move || {
+                            for sentence in sentences {
+                                let res = synth_engine.synthesize(&sentence);
+                                if tx.send(res).is_err() {
+                                    break;
+                                }
+                            }
+                        });
+
+                    match playback.play_streaming_sentences(rx, on_start) {
+                        Ok(was_cancelled) => on_done(was_cancelled),
+                        Err(err) => {
+                            warn!(target: "jarvis::audio", error = %err, "streaming speech playback failed");
+                            on_error(err);
+                        }
+                    }
+                    return;
+                }
+
+                debug!(target: "jarvis::audio", chars = text.len(), "synthesizing speech");
+                let audio_result = engine.synthesize(&text);
+                if let Ok((ref samples, sr)) = audio_result {
+                    if let Ok(mut guard) = speech_cache.lock() {
+                        if guard.len() >= 24 {
+                            guard.clear();
+                        }
+                        guard.insert(cache_key, (samples.clone(), sr));
+                    }
+                }
 
                 match audio_result {
                     Ok((samples, sample_rate)) => {

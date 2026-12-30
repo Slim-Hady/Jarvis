@@ -40,27 +40,51 @@ html[data-window="companion"] #root {
   transform: none;
 }
 
-/* Subtle bottom-right rim resize handle — invisible until you hover the orb */
+/* Subtle hover controls (top-right X close + bottom-right resize) — hidden until hovering the circle */
+.orb-close-btn,
 .orb-resize-handle {
   position: absolute;
   right: 8px;
-  bottom: 8px;
   width: 24px;
   height: 24px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: rgba(56, 189, 248, 0.85);
   border-radius: 50%;
-  background: rgba(9, 9, 11, 0.45);
+  background: rgba(9, 9, 11, 0.62);
   opacity: 0;
-  cursor: nwse-resize;
-  transition: opacity 0.18s ease, background 0.15s ease, transform 0.15s ease;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.16s ease, visibility 0.16s ease, background 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 
-.orb-overlay-root:hover .orb-resize-handle,
+.orb-close-btn {
+  top: 8px;
+  color: rgba(250, 250, 250, 0.8);
+  cursor: pointer;
+}
+
+.orb-resize-handle {
+  bottom: 8px;
+  color: rgba(56, 189, 248, 0.85);
+  cursor: nwse-resize;
+}
+
+.orb-overlay-root.hovered .orb-close-btn,
+.orb-overlay-root.hovered .orb-resize-handle,
 .orb-overlay-root.resizing .orb-resize-handle {
-  opacity: 0.9;
+  opacity: 0.92;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.orb-close-btn:hover {
+  background: rgba(239, 68, 68, 0.82);
+  border-color: rgba(239, 68, 68, 0.9);
+  color: #ffffff;
+  transform: scale(1.08);
 }
 
 .orb-resize-handle:hover {

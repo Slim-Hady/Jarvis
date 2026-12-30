@@ -4,18 +4,19 @@ All design decisions agreed with the user for the `voice-shortcuts` module.
 
 ---
 
-## D-01: Local Silero VAD + Moonshine Base STT + Fuzzy Matching (`FR-03`, `FR-37`)
+## D-01: Local Silero VAD + NVIDIA Parakeet TDT 0.6B v2 (`int8`) STT + Fuzzy Matching (`FR-03`, `FR-37`)
 - **Decision:** While sleeping, OpenWakeWord (`hey_jarvis_v0.1.onnx`, `< 1%`
   CPU) listens for the wake phrase. Once awake (`Listening`), use **Silero
-  VAD** (`silero_vad.onnx`, 643 KB) + **Moonshine Base (`int8`)** offline STT
-  in-process via our bundled `libsherpa-onnx-c-api.so`, paired with a smart
-  fuzzy/normalized matcher against all enabled built-in and custom shortcuts
-  (falling back to Sherpa-ONNX KWS if the STT model has not been downloaded
-  yet).
-- **Why:** Unlike rigid 3.3M subword KWS, Moonshine Base (`int8`) understands
-  natural phrasing and diverse accents on the first try in ~100–160 ms on CPU
-  with zero cloud/LLM wait, and reuses the exact same local STT engine needed
-  for full AI voice conversations.
+  VAD** (`silero_vad.onnx`, 643 KB) + **NVIDIA Parakeet TDT 0.6B v2 (`int8`)**
+  offline STT in-process via our bundled `libsherpa-onnx-c-api.so` (falling
+  back to Moonshine Base or Sherpa-ONNX KWS if Parakeet is not downloaded),
+  paired with a smart fuzzy/phonetic matcher against all enabled built-in and
+  custom shortcuts.
+- **Why:** Small models (`3.3M` KWS and `61M` Moonshine Base) misheard short
+  accented commands like `"Jarvis show"` as `"Love is true"` / `"Jarvis Chu"`.
+  Parakeet TDT 0.6B v2 (`600M`, #1 English ASR on HuggingFace) delivers near-
+  human accuracy across accents in ~100–150 ms locally on CPU with zero cloud
+  dependency, and keeps the STT interface pluggable for Groq Whisper later.
 
 ## D-02: Awake-Only Command Execution & Persistent Listening
 - **Decision:** All shortcuts (both built-in and user-defined) listen **only**

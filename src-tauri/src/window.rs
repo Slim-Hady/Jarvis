@@ -15,7 +15,9 @@ use std::sync::{Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WindowEvent};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use tracing::{debug, info, warn};
 
 use crate::config::{ConfigPatch, ORB_SIZE_DEFAULT, ORB_SIZE_MAX, ORB_SIZE_MIN};
@@ -65,27 +67,41 @@ fn logical_monitor_bounds(win: &tauri::WebviewWindow) -> (i32, i32) {
     (1920, 1080)
 }
 
-/// Configures ONLY the optional floating HUD orb (`companion`) window on startup:
-///
-/// 1. Restores saved `orb_size` and `(orb_x, orb_y)` (or computes bottom-right default).
-/// 2. On Linux, clears GTK3's default theme background/border/shadow on ONLY this window.
-/// 3. On Wayland (Pop!_OS COSMIC) when `libgtk-layer-shell0` is installed, promotes ONLY
-///    `companion` to a `wlr-layer-shell` overlay anchored `TOP | LEFT` so live `(x, y)`
-///    dragging and `(size x size)` resizing work smoothly anywhere on screen with zero
-///    compositor frame, cyan focus ring, or drop shadow.
+/// Initializes saved floating orb geometry from `config.json` on startup WITHOUT
+/// spawning a second WebView process (the `companion` window is lazily created only
+/// when actually shown, saving ~250 MB RAM while idle).
 pub fn configure_floating_orb_window(app: &AppHandle) {
-    let Some(companion) = app.get_webview_window(COMPANION_WINDOW_LABEL) else {
-        return;
-    };
-
     let cfg = app.state::<AppRuntime>().config_snapshot();
     let size = cfg.orb_size.clamp(ORB_SIZE_MIN, ORB_SIZE_MAX);
-    let (mon_w, mon_h) = logical_monitor_bounds(&companion);
+    let (mon_w, mon_h) = app
+        .get_webview_window(MAIN_WINDOW_LABEL)
+        .map(|w| logical_monitor_bounds(&w))
+        .unwrap_or((1920, 1080));
+
     let default_x = (mon_w - size as i32 - COMPANION_MARGIN_PX).max(0);
     let default_y = (mon_h - size as i32 - COMPANION_MARGIN_PX - 36).max(0);
-    let init_x = cfg.orb_x.unwrap_or(default_x).clamp(0, (mon_w - size as i32).max(0));
-    let init_y = cfg.orb_y.unwrap_or(default_y).clamp(0, (mon_h - size as i32).max(0));
+    let init_x = cfg
+        .orb_x
+        .unwrap_or(default_x)
+        .clamp(0, (mon_w - size as i32).max(0));
+    let init_y = cfg
+        .orb_y
+        .unwrap_or(default_y)
+        .clamp(0, (mon_h - size as i32).max(0));
 
+    if let Ok(mut g) = orb_state().lock() {
+        *g = OrbGeometry {
+            x: init_x,
+            y: init_y,
+            size,
+            layer_shell: false,
+        };
+    }
+}
+
+/// Applies Linux GTK3 transparent CSS and Wayland `gtk-layer-shell` overlay binding
+/// to a newly created `companion` WebviewWindow before showing it.
+fn configure_companion_instance(companion: &tauri::WebviewWindow, x: i32, y: i32, size: u32) -> bool {
     let mut layer_shell_active = false;
 
     #[cfg(target_os = "linux")]
@@ -94,7 +110,6 @@ pub fn configure_floating_orb_window(app: &AppHandle) {
             use gtk::glib::object::ObjectType;
             use gtk::prelude::*;
 
-            // Clear GTK3 theme background/border/shadow on ONLY this window.
             gtk_win.set_app_paintable(true);
             gtk_win.set_decorated(false);
             gtk_win.set_accept_focus(false);
@@ -126,26 +141,19 @@ pub fn configure_floating_orb_window(app: &AppHandle) {
                 );
             }
 
-            // Promote ONLY this window to a Wayland layer-shell overlay anchored TOP | LEFT
-            // so the user can drag it anywhere and resize it smoothly with zero COSMIC box.
             if !gtk_win.is_mapped() {
                 if gtk_win.is_realized() {
                     gtk_win.unrealize();
                 }
                 let win_ptr = gtk_win.as_ptr() as *mut std::ffi::c_void;
-                if linux_layer_shell::init_overlay(win_ptr, init_x, init_y) {
+                if linux_layer_shell::init_overlay(win_ptr, x, y) {
                     layer_shell_active = true;
                     info!(
                         target: "jarvis::window",
-                        x = init_x,
-                        y = init_y,
+                        x,
+                        y,
                         size,
-                        "floating orb attached to Wayland layer-shell overlay (borderless, draggable, resizable)"
-                    );
-                } else {
-                    info!(
-                        target: "jarvis::window",
-                        "libgtk-layer-shell0 not found; install `libgtk-layer-shell0` on Pop!_OS COSMIC to remove compositor frame completely"
+                        "lazy floating orb attached to Wayland layer-shell overlay"
                     );
                 }
             }
@@ -154,17 +162,10 @@ pub fn configure_floating_orb_window(app: &AppHandle) {
 
     if !layer_shell_active {
         let _ = companion.set_size(LogicalSize::new(size as f64, size as f64));
-        let _ = companion.set_position(LogicalPosition::new(init_x as f64, init_y as f64));
+        let _ = companion.set_position(LogicalPosition::new(x as f64, y as f64));
     }
 
-    if let Ok(mut g) = orb_state().lock() {
-        *g = OrbGeometry {
-            x: init_x,
-            y: init_y,
-            size,
-            layer_shell: layer_shell_active,
-        };
-    }
+    layer_shell_active
 }
 
 /// Returns the current floating orb geometry & whether Wayland layer-shell is active.
@@ -420,46 +421,115 @@ mod linux_layer_shell {
     }
 }
 
-/// Shows ONLY the optional floating HUD orb (`companion` window) at its saved position/size.
+/// Lazily creates (if needed) and shows ONLY the optional floating HUD orb (`companion`)
+/// on the main UI thread at its saved position/size.
 pub fn show_companion_only(app: &AppHandle) {
-    let Some(companion) = app.get_webview_window(COMPANION_WINDOW_LABEL) else {
-        warn!(target: "jarvis::window", "floating orb window not found");
-        return;
-    };
-
-    let geom = get_orb_geometry();
-    if !geom.layer_shell {
-        let _ = companion.set_size(LogicalSize::new(geom.size as f64, geom.size as f64));
-        let _ = companion.set_position(LogicalPosition::new(geom.x as f64, geom.y as f64));
-    }
-
-    if let Err(err) = companion.show() {
-        warn!(target: "jarvis::window", error = %err, "failed to show floating orb window");
-    }
-    if !geom.layer_shell {
-        let _ = companion.set_always_on_top(true);
-    }
-    debug!(target: "jarvis::window", layer_shell = geom.layer_shell, "floating HUD orb shown (main untouched)");
-}
-
-/// Hides the optional floating HUD orb (`companion` window).
-pub fn hide_companion(app: &AppHandle) {
-    if let Some(companion) = app.get_webview_window(COMPANION_WINDOW_LABEL) {
-        if let Err(err) = companion.hide() {
-            warn!(target: "jarvis::window", error = %err, "failed to hide floating orb window");
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let geom = get_orb_geometry();
+        if let Some(existing) = app_main.get_webview_window(COMPANION_WINDOW_LABEL) {
+            if !geom.layer_shell {
+                let _ = existing.set_size(LogicalSize::new(geom.size as f64, geom.size as f64));
+                let _ = existing.set_position(LogicalPosition::new(geom.x as f64, geom.y as f64));
+            }
+            let _ = existing.show();
+            return;
         }
-        debug!(target: "jarvis::window", "floating HUD orb hidden");
-    }
+
+        let assistant = app_main.state::<AppRuntime>().config_snapshot().assistant_name;
+        let title = format!("{assistant} Orb");
+
+        match WebviewWindowBuilder::new(
+            &app_main,
+            COMPANION_WINDOW_LABEL,
+            WebviewUrl::App("index.html".into()),
+        )
+        .title(&title)
+        .inner_size(geom.size as f64, geom.size as f64)
+        .resizable(true)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .focused(false)
+        .visible(false)
+        .build()
+        {
+            Ok(win) => {
+                let layer_shell = configure_companion_instance(&win, geom.x, geom.y, geom.size);
+                if let Ok(mut g) = orb_state().lock() {
+                    g.layer_shell = layer_shell;
+                }
+                if let Err(err) = win.show() {
+                    warn!(target: "jarvis::window", error = %err, "failed to show lazy floating orb");
+                }
+                if !layer_shell {
+                    let _ = win.set_always_on_top(true);
+                }
+                info!(target: "jarvis::window", layer_shell, "created and shown floating HUD orb");
+            }
+            Err(err) => {
+                warn!(target: "jarvis::window", error = %err, "failed to create lazy floating orb window");
+            }
+        }
+    });
 }
 
-/// Explicitly shows and focuses the full `main` Control Workspace window.
+/// Destroys the optional floating HUD orb window (`companion`) to immediately release
+/// its WebKit WebView process (~250 MB RAM) back to the OS.
+pub fn hide_companion(app: &AppHandle) {
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(companion) = app_main.get_webview_window(COMPANION_WINDOW_LABEL) {
+            if let Err(err) = companion.destroy() {
+                warn!(target: "jarvis::window", error = %err, "failed to destroy floating orb window");
+            }
+            debug!(target: "jarvis::window", "floating HUD orb destroyed (WebView RAM freed)");
+        }
+    });
+}
+
+/// Explicitly shows and focuses the full `main` Control Workspace window,
+/// lazily recreating it if it was destroyed to tray to free WebKit RAM (`ADR-UI-06`).
 pub fn show_main_window(app: &AppHandle) {
-    if let Some(main_win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = main_win.unminimize();
-        let _ = main_win.show();
-        let _ = main_win.set_focus();
-        info!(target: "jarvis::window", "opened main Control Workspace window");
-    }
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(main_win) = app_main.get_webview_window(MAIN_WINDOW_LABEL) {
+            let _ = main_win.unminimize();
+            let _ = main_win.show();
+            let _ = main_win.set_focus();
+            info!(target: "jarvis::window", "focused existing main Control Workspace window");
+            return;
+        }
+
+        let title = app_main
+            .state::<AppRuntime>()
+            .config_snapshot()
+            .assistant_name;
+
+        match WebviewWindowBuilder::new(
+            &app_main,
+            MAIN_WINDOW_LABEL,
+            WebviewUrl::App("index.html".into()),
+        )
+        .title(&title)
+        .inner_size(980.0, 680.0)
+        .min_inner_size(760.0, 540.0)
+        .resizable(true)
+        .center()
+        .build()
+        {
+            Ok(win) => {
+                let _ = win.show();
+                let _ = win.set_focus();
+                info!(target: "jarvis::window", "recreated main Control Workspace window from tray");
+            }
+            Err(err) => {
+                warn!(target: "jarvis::window", error = %err, "failed to recreate main window");
+            }
+        }
+    });
 }
 
 /// Updates window titles and tray tooltip whenever the assistant is renamed.
@@ -561,11 +631,11 @@ pub fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
         if label == MAIN_WINDOW_LABEL {
             let runtime = app.state::<AppRuntime>();
             if runtime.config_snapshot().run_in_background {
-                api.prevent_close();
-                let _ = window.hide();
+                // Zero-WebView background tray mode (`ADR-UI-06`): allow main WebView to destroy
+                // so ~310 MB of WebKitWebProcess RAM is freed immediately while tray & audio keep running!
                 info!(
                     target: "jarvis::window",
-                    "main window hidden to system tray (run_in_background = true)"
+                    "main window closed to system tray (destroying WebView to free ~310 MB RAM)"
                 );
             } else {
                 api.prevent_close();
@@ -586,6 +656,7 @@ pub fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
 pub fn shutdown_app(app: &AppHandle) {
     info!(target: "jarvis::lifecycle", "executing clean full shutdown");
     let runtime = app.state::<AppRuntime>();
+    runtime.mark_quitting();
     runtime.shutdown(app);
 
     let app_for_exit = app.clone();

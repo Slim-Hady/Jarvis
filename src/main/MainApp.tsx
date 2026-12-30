@@ -99,6 +99,7 @@ export function MainApp() {
             downloading={rt.downloading}
             downloadProgress={rt.downloadProgress}
             lastHeard={rt.lastHeard}
+            lastActivity={rt.lastActivity}
             onTalk={() => void rt.triggerPushToTalk()}
             onStop={() => void rt.stopAssistant()}
             onToggleWakeWord={(enabled) => void rt.toggleWakeWord(enabled)}
@@ -121,7 +122,14 @@ export function MainApp() {
             onTestGreeting={() => void rt.testGreeting(greetingPreview)}
             onTestShortcut={(id, name) => void rt.testShortcut(id, name)}
             onResetShortcuts={() => void rt.resetDefaultShortcuts()}
+            onListProviderModels={rt.listProviderModels}
+            onSaveProviderApiKey={rt.saveProviderApiKey}
+            onClearProviderApiKey={rt.clearProviderApiKey}
+            onTestProviderConnection={rt.testProviderConnection}
+            onClearConversation={() => void rt.clearConversation()}
             onOpenFolder={(kind) => void rt.openAssetsFolder(kind)}
+            onOpenBrowserExtension={() => void rt.openBrowserExtensionFolder()}
+            onRefreshSnapshot={() => void rt.reload()}
             onQuit={() => void rt.quitApp()}
           />
         )}

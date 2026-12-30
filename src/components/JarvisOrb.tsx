@@ -28,7 +28,8 @@ export function JarvisOrb({
   onClick,
   title,
 }: JarvisOrbProps) {
-  const showVoiceWaves = state.kind === "speaking" || state.kind === "listening";
+  const isSpeaking = state.kind === "speaking";
+  const isActive = state.kind !== "sleeping";
 
   return (
     <button
@@ -54,7 +55,7 @@ export function JarvisOrb({
 
         <circle cx="150" cy="150" r="136" fill="url(#coreGlow)" />
 
-        {showVoiceWaves && (
+        {isSpeaking && (
           <g className="hud-sonar-waves">
             <circle
               className="sonar-wave sonar-1"
@@ -100,11 +101,7 @@ export function JarvisOrb({
 
         <g
           className={`hud-wave-bars ${
-            state.kind === "speaking"
-              ? "talking"
-              : showVoiceWaves
-              ? "listening"
-              : ""
+            isSpeaking ? "talking" : isActive ? "listening" : ""
           }`}
         >
           {WAVE_BARS.map((bar) => (

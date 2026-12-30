@@ -78,6 +78,9 @@ pub enum FsmEvent {
     SpeechStarted {
         text: String,
     },
+    StartThinking {
+        note: Option<String>,
+    },
     SpeechFinished {
         dismiss_to_sleep: bool,
     },
@@ -239,6 +242,36 @@ impl StateMachine {
                     from,
                     to = self.current.kind_name(),
                     "tts speech started"
+                );
+
+                TransitionOutcome {
+                    changed: true,
+                    state: next.clone(),
+                    effects: vec![StateEffect::EmitState(next)],
+                }
+            }
+
+            FsmEvent::StartThinking { note } => {
+                if !self.current.is_active() {
+                    debug!(
+                        target: "jarvis::fsm",
+                        from,
+                        "ignoring StartThinking because assistant is sleeping"
+                    );
+                    return TransitionOutcome {
+                        changed: false,
+                        state: self.current.clone(),
+                        effects: Vec::new(),
+                    };
+                }
+
+                let next = AssistantState::Thinking { note };
+                self.current = next.clone();
+                info!(
+                    target: "jarvis::fsm",
+                    from,
+                    to = self.current.kind_name(),
+                    "processing spoken request with AI provider"
                 );
 
                 TransitionOutcome {

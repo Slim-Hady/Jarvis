@@ -321,6 +321,7 @@ fn read_capture_loop<R: Read>(
     let mut pending_bytes: Vec<u8> = Vec::with_capacity(CHUNK_SAMPLES * bytes_per_sample + 8);
     let mut chunker = AudioChunker::new(CHUNK_SAMPLES);
     let mut decoded = Vec::with_capacity(CHUNK_SAMPLES);
+    let mut hpf = HighPassFilter::new(80.0, TARGET_SAMPLE_RATE as f32);
 
     while !stop_flag.load(Ordering::SeqCst) {
         match reader.read(&mut raw_buf) {
@@ -355,7 +356,7 @@ fn read_capture_loop<R: Read>(
                 pending_bytes.drain(..usable);
 
                 for mut frame in chunker.push(&decoded) {
-                    normalize_mic_frame(&mut frame);
+                    hpf.process_in_place(&mut frame);
                     // Drop oldest/overflow slices cleanly under backpressure rather than accumulating RAM.
                     let _ = tx.try_send(frame);
                 }
@@ -377,15 +378,36 @@ fn read_capture_loop<R: Read>(
     }
 }
 
-/// Removes microphone DC offset cleanly without distorting syllable dynamics.
-/// (Per-chunk AGC destroys wake-word amplitude envelopes and amplifies room noise.)
-fn normalize_mic_frame(frame: &mut [f32]) {
-    if frame.is_empty() {
-        return;
+/// Continuous 1st-order high-pass filter (~80 Hz cutoff @ 16 kHz).
+///
+/// Removes USB microphone DC offsets (e.g. `-0.022`) and low-frequency laptop fan
+/// rumble smoothly across 100 ms chunk boundaries with zero clicks or syllable distortion.
+pub struct HighPassFilter {
+    alpha: f32,
+    prev_x: f32,
+    prev_y: f32,
+}
+
+impl HighPassFilter {
+    pub fn new(cutoff_hz: f32, sample_rate_hz: f32) -> Self {
+        let rc = 1.0 / (2.0 * std::f32::consts::PI * cutoff_hz.max(1.0));
+        let dt = 1.0 / sample_rate_hz.max(1.0);
+        let alpha = rc / (rc + dt);
+        Self {
+            alpha,
+            prev_x: 0.0,
+            prev_y: 0.0,
+        }
     }
-    let mean = frame.iter().copied().sum::<f32>() / frame.len() as f32;
-    for s in frame.iter_mut() {
-        *s = (*s - mean).clamp(-1.0, 1.0);
+
+    pub fn process_in_place(&mut self, samples: &mut [f32]) {
+        for s in samples.iter_mut() {
+            let x = *s;
+            let y = self.alpha * (self.prev_y + x - self.prev_x);
+            self.prev_x = x;
+            self.prev_y = y;
+            *s = y.clamp(-1.0, 1.0);
+        }
     }
 }
 
@@ -409,6 +431,23 @@ mod tests {
         let output = resample_linear(&input, 48_000, 16_000);
         assert_eq!(output.len(), 1_600);
         assert!((output[0] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn high_pass_filter_removes_dc_offset_and_preserves_speech() {
+        let mut hpf = HighPassFilter::new(80.0, 16_000.0);
+        // Constant -0.025 DC bias (like real USB-MIC hardware) should decay near 0 cleanly.
+        let mut dc = vec![-0.025_f32; 3200];
+        hpf.process_in_place(&mut dc);
+        assert!(dc.last().unwrap().abs() < 0.001);
+
+        // 400 Hz speech tone riding on top of DC bias should pass through strongly.
+        let mut tone: Vec<f32> = (0..1600)
+            .map(|i| -0.025 + 0.10 * (2.0 * std::f32::consts::PI * 400.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        hpf.process_in_place(&mut tone);
+        let peak = tone[800..].iter().fold(0.0_f32, |a, &s| a.max(s.abs()));
+        assert!(peak > 0.085, "expected 400 Hz speech tone to pass through, got peak={peak}");
     }
 
     #[test]

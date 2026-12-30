@@ -56,15 +56,19 @@ All design decisions agreed for the `voice-pipeline` module (`src-tauri/src/audi
   noisy samples, giving effortless first-try detection at < 1% CPU, while RAM
   caching eliminates Piper's ~420 ms model-reload latency on wake and re-wake.
 
-## D-08: Re-Wake Acknowledgment & Voice Full Shutdown (`"{assistant_name}, turn off"`)
-- **Decision:**
-  1. Keep wake-word detection active during `Listening` (paused only while
-     `Speaking` plus a 600 ms echo cooldown) so saying the wake phrase again
-     when already listening replies `"I am here with you, {user}."`.
-  2. Replace the `"STOP"` voice spotter with a continuous Sherpa-ONNX KWS
-     spotter for `"{assistant_name} TURN OFF"` (e.g., `"JARVIS TURN OFF"` or
-     `"IVY TURN OFF"`), which triggers full `shutdown_app()` so Jarvis closes
-     completely and does not stay running in the background.
-- **Why:** Matches natural conversation when the user didn't notice Jarvis was
-  already listening, and gives a clear hands-free way to shut Jarvis down
-  completely without leaving background processes running.
+## D-08: Tiny Offline Whisper `base.en` (`int8`) — On-Demand Low-RAM Lifecycle
+- **Decision:** Keep only OpenWakeWord (`~15 MB`) in RAM while `Sleeping`.
+  Load tiny offline **Whisper `base.en` (`int8`, ~85 MB)** with `num_threads=1`
+  (zero ONNX spin-wait threads) on demand when Jarvis wakes, and unload it
+  immediately with `malloc_trim(0)` on `Sleeping`.
+- **Why:** ~8× lighter than Parakeet 0.6B (~85 MB vs ~630 MB), trained on
+  680k hours of accented English, unlimited & free (no API rate limits), and
+  works identically with OpenCode, Groq API, and Local Mode.
+
+## ADR-VP-09: Continuous 80 Hz High-Pass Filter & SNR-Gated Speech AGC
+- **Decision:** Replace per-100ms chunk mean subtraction in `capture.rs` with a continuous 1st-order 80 Hz high-pass filter, and apply SNR-gated speech-adaptive gain (up to `12x` into `-12 dB` target) before Silero VAD. Raise `min_silence_duration` to `1.25 s` (configurable via `stt_silence_ms`) and `pre_roll` to `400 ms`.
+- **Why:** Measured USB-MIC hardware on host runs at `-23.88 dB` OS gain with a `-0.02234` DC offset and nearby laptop fan noise. Continuous HPF removes DC offset and fan rumble without 100 ms boundary clicks; adaptive gain brings speech into Silero VAD's optimal operating range; `1.25 s` silence stops cutting users off mid-sentence during multi-task requests.
+
+## ADR-VP-10: Swappable STT Engine (`Offline Whisper` vs `Groq Whisper Large v3 Turbo`)
+- **Decision:** Support an explicit user-selectable `stt_engine` (`offline` default, `groq_whisper` opt-in using the user's OS Keyring Groq API key). When `groq_whisper` is selected, load ONLY Silero VAD (`643 KB`) locally — zero Whisper ONNX RAM — and stream VAD-clipped 16 kHz WAV buffers in memory (zero disk writes) to Groq's `whisper-large-v3-turbo` with domain `prompt` biasing. Never silently fall back between cloud and local STT.
+- **Why:** Gives users the choice between 100% offline local Whisper (zero network) and near-100% multi-accent accuracy at ~250 ms with **0 MB local STT RAM**.

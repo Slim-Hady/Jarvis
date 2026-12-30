@@ -5,6 +5,28 @@
 
 export type ActivationSource = "wake_word" | "push_to_talk" | "preview";
 
+export type ProviderKind = "opencode" | "groq" | "local" | "openai_compatible";
+
+export type SttEngineKind = "offline" | "groq_whisper";
+
+export interface ProviderProfile {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  model: string;
+  remote: boolean;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  latency_ms: number;
+  reply: string;
+  detail: string;
+}
+
 export type AssistantState =
   | { kind: "sleeping" }
   | { kind: "listening"; source: ActivationSource; greeting: string }
@@ -55,6 +77,10 @@ export interface AppConfig {
   orb_x: number | null;
   orb_y: number | null;
   shortcuts: VoiceShortcut[];
+  providers: ProviderProfile[];
+  active_provider_id: string;
+  stt_engine: SttEngineKind;
+  stt_silence_ms: number;
 }
 
 export interface OrbGeometry {
@@ -94,6 +120,13 @@ export interface InputDevice {
   name: string;
 }
 
+export interface BrowserBridgeStatus {
+  connected: boolean;
+  browser: string | null;
+  port: number;
+  extension_dir: string;
+}
+
 export interface AppSnapshot {
   state: AssistantState;
   config: AppConfig;
@@ -103,6 +136,8 @@ export interface AppSnapshot {
   tts_ready: boolean;
   kws_ready: boolean;
   input_devices: InputDevice[];
+  configured_provider_keys: string[];
+  browser_bridge: BrowserBridgeStatus;
 }
 
 export type AssetFolderKind = "voices" | "models";
@@ -121,10 +156,18 @@ export interface SttTranscriptEvent {
   matched: boolean;
 }
 
+export interface AssistantActivityEvent {
+  heard: string;
+  reply: string;
+  actions: string[];
+  errors: string[];
+}
+
 export const ASSISTANT_STATE_EVENT = "assistant:state";
 export const CONFIG_UPDATED_EVENT = "config:updated";
 export const DOWNLOAD_PROGRESS_EVENT = "assets:download-progress";
 export const STT_TRANSCRIPT_EVENT = "stt:transcript";
+export const ASSISTANT_ACTIVITY_EVENT = "assistant:activity";
 
 export function formatGreetingPreview(
   template: string,

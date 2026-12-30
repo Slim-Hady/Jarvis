@@ -5,11 +5,15 @@ import type {
   AssetFolderKind,
   ConfigPatch,
   DownloadProgressEvent,
+  ProviderProfile,
+  ProviderTestResult,
+  SttEngineKind,
   VoiceShortcut,
 } from "../../types";
+import { ModelsTab } from "./ModelsTab";
 import { ShortcutsTab } from "./ShortcutsTab";
 
-type SettingsTab = "identity" | "voice" | "shortcuts" | "desktop";
+type SettingsTab = "identity" | "models" | "voice" | "shortcuts" | "desktop";
 
 interface SettingsViewProps {
   snapshot: AppSnapshot;
@@ -27,12 +31,25 @@ interface SettingsViewProps {
   onTestGreeting: () => void;
   onTestShortcut: (id: string, name: string) => void;
   onResetShortcuts: () => void;
+  onListProviderModels: (
+    providerId: string,
+    profileOverride?: ProviderProfile
+  ) => Promise<string[]>;
+  onSaveProviderApiKey: (providerId: string, apiKey: string) => Promise<void>;
+  onClearProviderApiKey: (providerId: string) => Promise<void>;
+  onTestProviderConnection: (
+    providerId?: string
+  ) => Promise<ProviderTestResult>;
+  onClearConversation: () => void;
   onOpenFolder: (kind: AssetFolderKind) => void;
+  onOpenBrowserExtension: () => void;
+  onRefreshSnapshot: () => void;
   onQuit: () => void;
 }
 
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: "identity", label: "Identity" },
+  { id: "models", label: "Models" },
   { id: "voice", label: "Voice & Audio" },
   { id: "shortcuts", label: "Shortcuts" },
   { id: "desktop", label: "Desktop & Power" },
@@ -54,7 +71,14 @@ export function SettingsView({
   onTestGreeting,
   onTestShortcut,
   onResetShortcuts,
+  onListProviderModels,
+  onSaveProviderApiKey,
+  onClearProviderApiKey,
+  onTestProviderConnection,
+  onClearConversation,
   onOpenFolder,
+  onOpenBrowserExtension,
+  onRefreshSnapshot,
   onQuit,
 }: SettingsViewProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("identity");
@@ -83,7 +107,7 @@ export function SettingsView({
     <div className="settings-page">
       <header className="page-header">
         <h1>Settings</h1>
-        <p>Configure identity, offline voice, fast voice shortcuts, and power.</p>
+        <p>Configure identity, AI model providers, offline voice, shortcuts, and power.</p>
       </header>
 
       <nav className="settings-tabs" aria-label="Settings categories">
@@ -196,7 +220,21 @@ export function SettingsView({
         </form>
       )}
 
-      {/* TAB 2: Voice & Audio */}
+      {/* TAB 2: Models */}
+      {activeTab === "models" && (
+        <ModelsTab
+          snapshot={snapshot}
+          saving={saving}
+          onApplyPatch={onApplyPatch}
+          onListModels={onListProviderModels}
+          onSaveApiKey={onSaveProviderApiKey}
+          onClearApiKey={onClearProviderApiKey}
+          onTestConnection={onTestProviderConnection}
+          onClearConversation={onClearConversation}
+        />
+      )}
+
+      {/* TAB 3: Voice & Audio */}
       {activeTab === "voice" && (
         <section className="settings-section">
           <div className="section-title">Voice &amp; Audio</div>
@@ -240,6 +278,74 @@ export function SettingsView({
                     {dev.name}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <label htmlFor="stt-engine-select">Speech recognition (STT)</label>
+                <span>
+                  Offline Whisper runs locally (unloads on sleep). Groq Whisper Large v3 Turbo uses 0 MB local STT RAM with highest multi-accent accuracy
+                  {draft.stt_engine === "groq_whisper" &&
+                  !snapshot.configured_provider_keys.some((id) =>
+                    snapshot.config.providers.some(
+                      (p) => p.id === id && p.kind === "groq"
+                    )
+                  ) ? (
+                    <>
+                      {" · "}
+                      <strong className="status-warn">
+                        Add a Groq API key in Settings → Models first
+                      </strong>
+                    </>
+                  ) : (
+                    "."
+                  )}
+                </span>
+              </div>
+              <select
+                id="stt-engine-select"
+                className="select input-wide"
+                value={draft.stt_engine}
+                onChange={(e) =>
+                  onApplyPatch(
+                    { stt_engine: e.target.value as SttEngineKind },
+                    e.target.value === "groq_whisper"
+                      ? "Switched STT to Groq Whisper Large v3 Turbo (0 MB local STT RAM)."
+                      : "Switched STT to Offline Whisper (100% local)."
+                  )
+                }
+              >
+                <option value="offline">Offline Whisper (100% Local)</option>
+                <option value="groq_whisper">
+                  Groq Whisper Large v3 Turbo (Fast · 0 MB RAM)
+                </option>
+              </select>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <label htmlFor="stt-silence-select">End-of-speech pause</label>
+                <span>
+                  How long Jarvis waits after you pause before processing (increase if speaking multi-step requests).
+                </span>
+              </div>
+              <select
+                id="stt-silence-select"
+                className="select"
+                value={draft.stt_silence_ms}
+                onChange={(e) => {
+                  const ms = Number.parseInt(e.target.value, 10) || 1200;
+                  onApplyPatch(
+                    { stt_silence_ms: ms },
+                    `Speech pause timeout set to ${(ms / 1000).toFixed(1)}s.`
+                  );
+                }}
+              >
+                <option value={650}>0.65s (Ultra-fast commands)</option>
+                <option value={850}>0.85s (Snappy · Default)</option>
+                <option value={1200}>1.2s (Balanced multi-task)</option>
+                <option value={1600}>1.6s (Long thinking pauses)</option>
               </select>
             </div>
 
@@ -358,6 +464,50 @@ export function SettingsView({
       {/* TAB 4: Desktop & Power */}
       {activeTab === "desktop" && (
         <section className="settings-section">
+          <div className="section-title">Browser Eyes &amp; Control</div>
+          <div className="settings-list">
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>
+                  Browser Bridge (ws://127.0.0.1:{snapshot.browser_bridge.port})
+                </strong>
+                <span>
+                  Status:{" "}
+                  <strong
+                    className={
+                      snapshot.browser_bridge.connected
+                        ? "status-ok"
+                        : "status-warn"
+                    }
+                  >
+                    {snapshot.browser_bridge.connected
+                      ? `Connected (${snapshot.browser_bridge.browser ?? "Browser"})`
+                      : "Not connected"}
+                  </strong>{" "}
+                  · Lets Jarvis see open tabs and click inside your active page (e.g. &ldquo;open my profile&rdquo; in the same tab). In Firefox, open{" "}
+                  <code>about:debugging#/runtime/this-firefox</code> → Load Temporary Add-on → select{" "}
+                  <code>manifest.json</code>.
+                </span>
+              </div>
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={onOpenBrowserExtension}
+                >
+                  Extension Folder
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={onRefreshSnapshot}
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div className="section-title">Desktop &amp; Power</div>
           <div className="settings-list">
             <div className="setting-row">
@@ -444,8 +594,10 @@ export function SettingsView({
 
             <div className="setting-row">
               <div className="setting-info">
-                <strong>Run in background</strong>
-                <span>Keep running in system tray when closing this window.</span>
+                <strong>Run in background (low-RAM tray mode)</strong>
+                <span>
+                  Closes the UI WebView completely (~300 MB RAM freed) while keeping voice wake-word and system tray active.
+                </span>
               </div>
               <label className="switch">
                 <input
