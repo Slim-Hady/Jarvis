@@ -80,10 +80,10 @@ jobs:
           releaseBody: |
             Open-source, voice-first autonomous desktop agent for Windows 10/11 and Linux.
 
-            ### What's new in v0.2.3
-            - **Listen to Screen / Recording Audio Setting (Windows & Linux):** Off by default in **Settings → Voice & Audio** — Jarvis automatically pauses awake listening while videos, recordings, or media play on your speakers so it never answers your recordings. Turn it On whenever you want Jarvis to hear a recording/video and answer it
-            - **Top-Right Settings Updater & Release Badge:** Displays your installed version (`v0.2.3`), a **Check for Updates** button (with clear **"No update available"** feedback when current), and a one-click **Update & Restart** button when newer builds ship (Windows NSIS/MSI, Linux AppImage, and Linux `.deb` via PolicyKit)
-            - **What's New Feature Explanation:** Preview new release highlights inside the update banner before updating, plus an automatic **"Updated to vX.Y.Z — What's New"** modal right after upgrading
+            ### What's new in v0.2.4
+            - **95% Smaller First-Run Setup (0 MB Cloud Start or ~12 MB Wake Pack):** Talk immediately with Gemini Live (`0 MB` downloaded!) or install just the tiny **Wake Word Pack** (`~12 MB` Linux / `~22 MB` Windows — OpenWakeWord `"Hey Jarvis"` + ONNX Runtime + Silero VAD) instead of forcing a ~360 MB monolithic offline download
+            - **Modular On-Demand Offline Packs (`Settings → Voice & Audio`):** Only download **Offline Voice (`Piper Ryan`)**, **Offline Speech (`Whisper tiny.en int8`, ~40 MB on disk)**, or **Custom Wake Phrase (`Sherpa KWS`)** if you actually want 100% offline mode; stale `.part` temp files are auto-cleaned
+            - **~42% Smaller Release Binary:** Enabled `strip`, thin LTO, and size optimization in `[profile.release]` (keeping `ort` and `image` at full `-O3` speed) for leaner Windows and Linux installers
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
