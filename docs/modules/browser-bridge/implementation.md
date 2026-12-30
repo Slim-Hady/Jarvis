@@ -1,6 +1,6 @@
 # Module: `browser-bridge` — Implementation Spec
 
-**Code Path:** `src-tauri/src/browser_bridge.rs` + `extensions/browser-bridge/{manifest.json, background.js, content.js}`  
+**Code Path:** `src-tauri/src/browser_bridge.rs`, `src-tauri/src/cdp_browser.rs`, and optional `extensions/browser-bridge/{manifest.json, background.js, content.js}`  
 **Traces To:** `US-08`, `US-09`, `US-12` (`FR-09`, `FR-11`, `FR-13`, `FR-14`, `FR-15`)  
 **Decisions:** See [decisions.md](file:///home/mohamedhady/coding/jarvis/docs/modules/browser-bridge/decisions.md)
 
@@ -8,15 +8,17 @@
 
 ## 1. Architecture Overview
 
-Jarvis embeds a zero-dependency RFC-6455 WebSocket server bound strictly to **`127.0.0.1:47892`** (loopback only, `< 1 MB RAM`). A lightweight open-source browser extension (`extensions/browser-bridge/`, compatible with Firefox and Chromium-based browsers) connects automatically and exposes live active-tab DOM eyes and hands over JSON-RPC without ever reading or storing user passwords (`FR-11`).
+Jarvis provides two-tier loopback browser eyes & hands (`ADR-BB-04`):
+
+1. **Zero-Setup Native CDP Mode (Default, `src-tauri/src/cdp_browser.rs`):**
+   Automatically launches an installed Chromium-family browser (Microsoft Edge, Google Chrome, Chromium, or Brave) with `--remote-debugging-port=9222` and a persistent per-user profile (`<data_dir>/browser-profile/`) on first browser command (or via `launch_jarvis_browser` in Settings). Requires **zero manual extension loading** and keeps user logins saved across sessions.
+2. **Optional Extension WebSocket Bridge (`src-tauri/src/browser_bridge.rs`, `127.0.0.1:47892`):**
+   If a user connects the optional Firefox/Chromium extension (origin-validated `moz-extension://` / `chrome-extension://`), it takes Priority 1 seamlessly.
 
 ```text
-User's Existing Logged-In Browser (Firefox / Chrome)
-  content.js (inspects visible clickable controls & text in active tab)
-      ↕ browser.tabs.sendMessage
-  background.js (tab list, click, navigate, scroll, switch, close, auto-reconnect)
-      ↕ ws://127.0.0.1:47892 (loopback JSON-RPC)
-  src-tauri/src/browser_bridge.rs (BrowserBridge manager in Rust Core)
+Priority 1 (if connected): Firefox / Chromium Extension ──► ws://127.0.0.1:47892 ──┐
+                                                                                    ├──► BrowserBridge (Rust Core)
+Priority 2 (zero setup):   Edge / Chrome / Brave (CDP)  ──► http/ws 127.0.0.1:9222 ┘
 ```
 
 ---
@@ -39,13 +41,15 @@ User's Existing Logged-In Browser (Firefox / Chrome)
 ---
 
 ## 3. Safety & Truthfulness Invariants
-- Loopback-only (`127.0.0.1:47892`); refuses non-local interfaces.
-- Zero credential harvesting: password inputs (`type="password"`) are strictly excluded from DOM inspection and `type_text`.
-- When the extension is **not** connected, Jarvis truthfully reports that browser control is disconnected and **never** guesses fake URLs (like `x.com/profile`).
+- Loopback-only (`127.0.0.1:47892` for extension WS with strict `moz-extension://`/`chrome-extension://` Origin validation, and `127.0.0.1:9222` for native CDP).
+- Zero credential harvesting: password inputs (`type="password"`) are strictly excluded from DOM inspection and `type_text` in both Extension and CDP modes.
+- When no browser is open yet, Jarvis never guesses fake personal URLs (like `x.com/profile`) — it opens the site first via CDP so live DOM elements are visible, then clicks inside the same tab.
 
 ---
 
 ## 4. Verification Tests
 - `rfc6455_accept_key_matches_standard_test_vector`
 - `ws_frame_encode_and_decode_masked_payloads`
+- `extension_origin_allowlist_blocks_web_pages`
 - `browser_bridge_context_formats_active_tab_and_elements`
+- `cdp_browser::tests::masked_client_frame_sets_fin_text_and_mask_bit`

@@ -27,6 +27,10 @@ pub struct BrowserBridgeStatus {
     pub browser: Option<String>,
     pub port: u16,
     pub extension_dir: String,
+    /// `"extension"`, `"cdp"`, `"auto_ready"`, or `"none"`.
+    pub mode: String,
+    /// Installed Chromium-family browser detected for zero-setup CDP (e.g., `"Microsoft Edge"`).
+    pub cdp_browser_installed: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -119,18 +123,28 @@ struct BridgeInner {
     pending: HashMap<String, oneshot::Sender<Result<Value, String>>>,
 }
 
-/// Shared handle to the embedded localhost Browser Bridge WebSocket server.
+/// Shared handle to the embedded localhost Browser Bridge WebSocket server
+/// plus automatic zero-setup Chromium CDP fallback (`ADR-BB-04`).
 #[derive(Clone)]
 pub struct BrowserBridge {
     inner: Arc<Mutex<BridgeInner>>,
     next_id: Arc<AtomicU64>,
     extension_dir: PathBuf,
+    cdp_profile_dir: PathBuf,
+    cdp_browser_installed: Option<String>,
 }
 
 impl BrowserBridge {
     /// Creates a bridge whose unpacked extensions live in a persistent per-user
-    /// folder (`<data_dir>/browser-bridge/{firefox,chromium}`).
+    /// folder (`<data_dir>/browser-bridge/{firefox,chromium}`) and whose zero-setup
+    /// CDP browser profile lives in `<data_dir>/browser-profile`.
     pub fn new(extension_root: PathBuf) -> Self {
+        let cdp_profile_dir = extension_root
+            .parent()
+            .map(|p| p.join("browser-profile"))
+            .unwrap_or_else(|| extension_root.join("browser-profile"));
+        let cdp_browser_installed =
+            crate::cdp_browser::find_cdp_browser_binary().map(|(label, _)| label);
         Self {
             inner: Arc::new(Mutex::new(BridgeInner {
                 client: None,
@@ -138,6 +152,8 @@ impl BrowserBridge {
             })),
             next_id: Arc::new(AtomicU64::new(1)),
             extension_dir: extension_root,
+            cdp_profile_dir,
+            cdp_browser_installed,
         }
     }
 
@@ -179,6 +195,35 @@ impl BrowserBridge {
         &self.extension_dir
     }
 
+    pub fn cdp_profile_dir(&self) -> &PathBuf {
+        &self.cdp_profile_dir
+    }
+
+    pub fn has_cdp_browser(&self) -> bool {
+        self.cdp_browser_installed.is_some()
+    }
+
+    /// Returns `true` ONLY when CDP should be used automatically (either a CDP browser is
+    /// already running on port 9222 OR the user's system default browser IS Chromium-based).
+    /// Strictly prevents hijacking Firefox users into Microsoft Edge!
+    pub fn should_auto_use_cdp(&self, requested_browser: Option<&str>, default_browser: Option<&str>) -> bool {
+        if let Some(req) = requested_browser.and_then(crate::desktop::normalize_browser_id) {
+            return matches!(req.as_str(), "msedge" | "google-chrome" | "chromium" | "brave")
+                && self.has_cdp_browser();
+        }
+        if crate::cdp_browser::is_cdp_port_open_fast() {
+            return true;
+        }
+        matches!(
+            default_browser,
+            Some("msedge") | Some("google-chrome") | Some("chromium") | Some("brave")
+        ) && self.has_cdp_browser()
+    }
+
+    pub async fn launch_cdp_browser(&self, initial_url: Option<&str>) -> Result<String, String> {
+        crate::cdp_browser::ensure_cdp_browser_running(&self.cdp_profile_dir, initial_url).await
+    }
+
     /// Spawns the loopback WebSocket listener on `127.0.0.1:47892`.
     pub fn start(&self) {
         let inner = Arc::clone(&self.inner);
@@ -215,28 +260,67 @@ impl BrowserBridge {
         });
     }
 
-    /// Non-blocking snapshot of whether a browser extension is currently connected.
+    /// Non-blocking snapshot of whether either the Browser Extension OR zero-setup CDP is active.
     pub fn status_blocking(&self) -> BrowserBridgeStatus {
-        let (connected, browser) = match self.inner.try_lock() {
-            Ok(guard) => match &guard.client {
-                Some(c) => (true, Some(c.browser.clone())),
-                None => (false, None),
-            },
-            Err(_) => (false, None),
+        let ext_client = match self.inner.try_lock() {
+            Ok(guard) => guard.client.as_ref().map(|c| c.browser.clone()),
+            Err(_) => None,
         };
+        if let Some(browser) = ext_client {
+            return BrowserBridgeStatus {
+                connected: true,
+                browser: Some(format!("{browser} (Extension)")),
+                port: BROWSER_BRIDGE_PORT,
+                extension_dir: self.extension_dir.to_string_lossy().to_string(),
+                mode: "extension".to_string(),
+                cdp_browser_installed: self.cdp_browser_installed.clone(),
+            };
+        }
+
+        if crate::cdp_browser::is_cdp_port_open_fast() {
+            let label = self
+                .cdp_browser_installed
+                .as_deref()
+                .unwrap_or("Chromium");
+            return BrowserBridgeStatus {
+                connected: true,
+                browser: Some(format!("{label} (Auto CDP)")),
+                port: crate::cdp_browser::CDP_PORT,
+                extension_dir: self.extension_dir.to_string_lossy().to_string(),
+                mode: "cdp".to_string(),
+                cdp_browser_installed: self.cdp_browser_installed.clone(),
+            };
+        }
+
+        let mode = if self.cdp_browser_installed.is_some() {
+            "auto_ready"
+        } else {
+            "none"
+        };
+
         BrowserBridgeStatus {
-            connected,
-            browser,
+            connected: false,
+            browser: None,
             port: BROWSER_BRIDGE_PORT,
             extension_dir: self.extension_dir.to_string_lossy().to_string(),
+            mode: mode.to_string(),
+            cdp_browser_installed: self.cdp_browser_installed.clone(),
         }
     }
 
-    pub async fn is_connected(&self) -> bool {
+    pub async fn is_extension_connected(&self) -> bool {
         self.inner.lock().await.client.is_some()
     }
 
-    /// Sends one JSON-RPC command to the connected browser extension and waits up to `timeout`.
+    pub async fn is_connected(&self) -> bool {
+        if self.is_extension_connected().await {
+            return true;
+        }
+        crate::cdp_browser::cdp_connected_browser_name().await.is_some()
+    }
+
+    /// Sends one JSON-RPC command via Priority 1 (Extension WS if connected) or
+    /// Priority 2 (Zero-Setup Native CDP on installed Edge/Chrome/Chromium/Brave).
     pub async fn send_command(
         &self,
         cmd: &str,
@@ -253,19 +337,32 @@ impl BrowserBridge {
         })
         .to_string();
 
-        {
+        let sent_via_extension = {
             let mut guard = self.inner.lock().await;
-            let Some(ref client) = guard.client else {
-                return Err(
-                    "Jarvis Browser Extension is not connected. Load `firefox` or `chromium` from Settings → Desktop & Power → Extension Folder."
-                        .to_string(),
-                );
-            };
-            if client.tx.send(payload).is_err() {
-                guard.client = None;
-                return Err("Browser Extension connection dropped.".to_string());
+            if let Some(ref client) = guard.client {
+                if client.tx.send(payload).is_err() {
+                    guard.client = None;
+                    false
+                } else {
+                    guard.pending.insert(req_id.clone(), resp_tx);
+                    true
+                }
+            } else {
+                false
             }
-            guard.pending.insert(req_id.clone(), resp_tx);
+        };
+
+        if !sent_via_extension {
+            // ONLY delegate to CDP when a CDP browser is ALREADY active on port 9222!
+            // NEVER silently launch Edge behind the user's back when their browser is Firefox!
+            if crate::cdp_browser::is_cdp_port_open_fast() {
+                return crate::cdp_browser::cdp_execute_command(cmd, &args, &self.cdp_profile_dir)
+                    .await;
+            }
+            return Err(
+                "No live DOM bridge is connected to the open browser (Firefox). Do NOT open Edge — call `capture_screen` to visually see the open browser window and use `os_click`, `os_type`, `os_scroll`, or `os_hotkey` directly inside it."
+                    .to_string(),
+            );
         }
 
         match tokio::time::timeout(timeout, resp_rx).await {
@@ -280,14 +377,14 @@ impl BrowserBridge {
 
     /// Fast live inspection (`< 1.5s`) of open tabs and clickable controls in the active tab.
     pub async fn get_state(&self) -> Option<BrowserStateSnapshot> {
-        if !self.is_connected().await {
-            return None;
+        if self.is_extension_connected().await {
+            let val = self
+                .send_command("get_state", json!({}), Duration::from_millis(1800))
+                .await
+                .ok()?;
+            return serde_json::from_value::<BrowserStateSnapshot>(val).ok();
         }
-        let val = self
-            .send_command("get_state", json!({}), Duration::from_millis(1800))
-            .await
-            .ok()?;
-        serde_json::from_value::<BrowserStateSnapshot>(val).ok()
+        crate::cdp_browser::cdp_get_state().await
     }
 }
 

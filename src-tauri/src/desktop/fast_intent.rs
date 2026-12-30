@@ -40,28 +40,36 @@ const KNOWN_SITES: &[(&str, &str, &str)] = &[
     ("localhost", "localhost", "http://localhost:3000"),
 ];
 
-/// Known desktop apps for instant `open <app>` / `close <app>` resolution.
+/// Known desktop apps mapped to OS-neutral logical names (resolved cleanly per OS
+/// in `desktop::resolve_app_alias` + XDG `.desktop` / Windows / macOS discovery).
 const KNOWN_APPS: &[(&str, &str, &str)] = &[
-    ("terminal", "terminal", "cosmic-term"),
-    ("console", "terminal", "cosmic-term"),
-    ("cosmic terminal", "terminal", "cosmic-term"),
+    ("terminal", "terminal", "terminal"),
+    ("console", "terminal", "terminal"),
+    ("command prompt", "terminal", "terminal"),
     ("firefox", "Firefox", "firefox"),
-    ("browser", "browser", "firefox"),
+    ("browser", "browser", "browser"),
     ("chrome", "Chrome", "google-chrome"),
     ("google chrome", "Chrome", "google-chrome"),
+    ("edge", "Microsoft Edge", "msedge"),
+    ("microsoft edge", "Microsoft Edge", "msedge"),
     ("vs code", "VS Code", "code"),
     ("vscode", "VS Code", "code"),
     ("visual studio code", "VS Code", "code"),
     ("code", "VS Code", "code"),
-    ("files", "Files", "cosmic-files"),
-    ("file manager", "Files", "cosmic-files"),
+    ("files", "Files", "files"),
+    ("file manager", "Files", "files"),
+    ("explorer", "Files", "files"),
+    ("finder", "Finder", "files"),
     ("discord", "Discord", "discord"),
     ("spotify", "Spotify", "spotify"),
     ("obsidian", "Obsidian", "obsidian"),
     ("vlc", "VLC", "vlc"),
     ("slack", "Slack", "slack"),
     ("telegram", "Telegram", "telegram"),
-    ("calculator", "Calculator", "gnome-calculator"),
+    ("calculator", "Calculator", "calculator"),
+    ("camera", "Camera", "camera"),
+    ("webcam", "Camera", "camera"),
+    ("settings", "Settings", "settings"),
 ];
 
 /// Attempts to resolve `transcript` into one or more instant local desktop actions.
@@ -140,7 +148,7 @@ pub fn try_route_fast_intent(
             let is_redundant_browser_launch = matches!(
                 &act,
                 AssistantToolCall::OpenApp { command, .. }
-                    if matches!(command.as_str(), "firefox" | "google-chrome" | "chromium" | "brave")
+                    if matches!(command.as_str(), "browser" | "firefox" | "google-chrome" | "msedge" | "chromium" | "brave")
             );
             if !is_redundant_browser_launch {
                 filtered_actions.push(act);
@@ -482,30 +490,14 @@ fn match_single_clause(clause: &str) -> Option<(AssistantToolCall, String)> {
             AssistantToolCall::OpenBrowserTab {
                 url: None,
                 query: None,
+                browser: None,
             },
             "Opening a new tab".to_string(),
         ));
     }
 
-    // 2. Direct web search: "search for <q>", "search <q>", "google <q>"
-    for prefix in ["search for ", "search google for ", "google ", "search "] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            let query = clause[clause.len() - rest.len()..]
-                .trim()
-                .trim_end_matches(['.', '!'])
-                .trim();
-            if query.len() >= 2 {
-                return Some((
-                    AssistantToolCall::WebSearch {
-                        query: query.to_string(),
-                    },
-                    format!("Searching for {query}"),
-                ));
-            }
-        }
-    }
-
-    // 3. Volume controls
+    // 2. Volume controls (Note: "search for ..." intentionally routes to the autonomous
+    // ReAct web-research agent instead of blindly opening a browser tab!)
     if matches!(lower.as_str(), "mute" | "mute volume" | "mute audio" | "mute sound") {
         return Some((
             AssistantToolCall::VolumeControl {
@@ -598,8 +590,27 @@ fn match_single_clause(clause: &str) -> Option<(AssistantToolCall, String)> {
     // 5. Open site / URL / known desktop app: "open <target>", "launch <target>"
     for prefix in ["open ", "launch ", "start ", "go to "] {
         if let Some(raw_target) = lower.strip_prefix(prefix) {
-            let target = raw_target
-                .trim()
+            let mut explicit_browser: Option<String> = None;
+            let mut stripped = raw_target.trim();
+            for (suffix, bid) in [
+                (" in firefox", "firefox"),
+                (" on firefox", "firefox"),
+                (" in edge", "msedge"),
+                (" on edge", "msedge"),
+                (" in microsoft edge", "msedge"),
+                (" in chrome", "google-chrome"),
+                (" on chrome", "google-chrome"),
+                (" in google chrome", "google-chrome"),
+                (" in brave", "brave"),
+            ] {
+                if let Some(rest) = stripped.strip_suffix(suffix) {
+                    explicit_browser = Some(bid.to_string());
+                    stripped = rest.trim();
+                    break;
+                }
+            }
+
+            let target = stripped
                 .trim_start_matches("the ")
                 .trim_start_matches("a ")
                 .trim_end_matches(" app")
@@ -608,7 +619,6 @@ fn match_single_clause(clause: &str) -> Option<(AssistantToolCall, String)> {
                 .trim_end_matches(" in a new tab")
                 .trim_end_matches(" in new tab")
                 .trim_end_matches(" in browser")
-                .trim_end_matches(" in firefox")
                 .trim();
 
             if target.is_empty() {
@@ -622,6 +632,7 @@ fn match_single_clause(clause: &str) -> Option<(AssistantToolCall, String)> {
                         AssistantToolCall::OpenBrowserTab {
                             url: Some(url.to_string()),
                             query: None,
+                            browser: explicit_browser,
                         },
                         format!("Opening {label}"),
                     ));
@@ -639,14 +650,16 @@ fn match_single_clause(clause: &str) -> Option<(AssistantToolCall, String)> {
                     AssistantToolCall::OpenBrowserTab {
                         url: Some(url),
                         query: None,
+                        browser: explicit_browser,
                     },
                     format!("Opening {target}"),
                 ));
             }
 
-            // Check known desktop apps ("open terminal", "open vs code", "open discord"...)
+            // Check known desktop apps ("open terminal", "open my camera", "open vs code"...)
+            let app_target = target.strip_prefix("my ").unwrap_or(target).trim();
             for &(key, label, bin) in KNOWN_APPS {
-                if target == key {
+                if target == key || app_target == key {
                     return Some((
                         AssistantToolCall::OpenApp {
                             command: bin.to_string(),
@@ -654,6 +667,47 @@ fn match_single_clause(clause: &str) -> Option<(AssistantToolCall, String)> {
                         },
                         format!("Opening {label}"),
                     ));
+                }
+            }
+
+            // Fast local personal file lookup ("open my cv", "open my resume", "open report.pdf")
+            // Opens matching file in < 15 ms with ZERO AI round-trips!
+            let personal_file_query = target
+                .strip_prefix("my ")
+                .map(str::trim)
+                .filter(|q| {
+                    !q.is_empty()
+                        && !q.contains("profile")
+                        && !q.contains("browser")
+                        && !q.contains("camera")
+                        && !q.contains("x ")
+                        && *q != "x"
+                        && q.split_whitespace().count() <= 3
+                })
+                .or_else(|| {
+                    let has_doc_ext = [
+                        ".pdf", ".docx", ".doc", ".xlsx", ".pptx", ".txt", ".md", ".png", ".jpg",
+                    ]
+                    .iter()
+                    .any(|ext| target.ends_with(ext));
+                    if has_doc_ext { Some(target) } else { None }
+                });
+
+            if let Some(file_q) = personal_file_query {
+                if let Ok(matches) = crate::computer_control::find_files_matching(file_q, None) {
+                    if let Some(first) = matches.first() {
+                        let fname = first
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(file_q)
+                            .to_string();
+                        return Some((
+                            AssistantToolCall::OpenFile {
+                                path: first.to_string_lossy().to_string(),
+                            },
+                            format!("Opening {fname}"),
+                        ));
+                    }
                 }
             }
         }
@@ -707,6 +761,7 @@ mod tests {
             vec![AssistantToolCall::OpenBrowserTab {
                 url: Some("https://x.com".to_string()),
                 query: None,
+                browser: None,
             }]
         );
     }
@@ -725,26 +780,22 @@ mod tests {
             AssistantToolCall::OpenBrowserTab {
                 url: None,
                 query: None,
+                browser: None,
             }
         );
         assert_eq!(
             plan.actions[1],
             AssistantToolCall::OpenApp {
-                command: "cosmic-term".to_string(),
+                command: "terminal".to_string(),
                 args: Vec::new(),
             }
         );
     }
 
     #[test]
-    fn fast_intent_routes_search_and_volume() {
-        let search = try_route_fast_intent("search for rust and tauri", "Jarvis", "Sir").unwrap();
-        assert_eq!(
-            search.actions,
-            vec![AssistantToolCall::WebSearch {
-                query: "rust and tauri".to_string(),
-            }]
-        );
+    fn fast_intent_routes_volume_and_defers_search_to_agent() {
+        // "search for ..." must go to the autonomous web-research agent, NEVER blindly open a browser tab!
+        assert!(try_route_fast_intent("search for rust and tauri", "Jarvis", "Sir").is_none());
 
         let vol = try_route_fast_intent("set volume to 65%", "Jarvis", "Sir").unwrap();
         assert_eq!(
@@ -766,6 +817,7 @@ mod tests {
             vec![AssistantToolCall::OpenBrowserTab {
                 url: Some("https://x.com".to_string()),
                 query: None,
+                browser: None,
             }]
         );
 
@@ -775,6 +827,17 @@ mod tests {
             vec![AssistantToolCall::OpenBrowserTab {
                 url: Some("https://x.com".to_string()),
                 query: None,
+                browser: None,
+            }]
+        );
+
+        let in_ff = try_route_fast_intent("open x in firefox", "Jarvis", "Sir").unwrap();
+        assert_eq!(
+            in_ff.actions,
+            vec![AssistantToolCall::OpenBrowserTab {
+                url: Some("https://x.com".to_string()),
+                query: None,
+                browser: Some("firefox".to_string()),
             }]
         );
     }

@@ -179,9 +179,14 @@ impl StateMachine {
                     };
                 }
 
-                // Ignore duplicate wake-word triggers while busy (Speaking, Thinking, etc.)
-                // so the assistant never interrupts itself mid-speech.
-                if self.current.is_active() && source == ActivationSource::WakeWord {
+                // Ignore duplicate wake-word triggers ONLY while actively mid-speech or mid-thought
+                // so the assistant never interrupts itself, while allowing immediate recovery from
+                // Error (red), NoIdea, Idea, or Sleeping states!
+                if matches!(
+                    self.current,
+                    AssistantState::Speaking { .. } | AssistantState::Thinking { .. }
+                ) && source == ActivationSource::WakeWord
+                {
                     debug!(
                         target: "jarvis::fsm",
                         from,
@@ -526,6 +531,24 @@ mod tests {
         assert!(!duplicate.changed);
         assert!(duplicate.effects.is_empty());
         assert!(matches!(fsm.current(), AssistantState::Speaking { .. }));
+    }
+
+    #[test]
+    fn fsm_wake_recovers_from_error_state_immediately() {
+        let mut fsm = StateMachine::new();
+        fsm.apply(FsmEvent::Fault("Provider timeout".to_string()));
+        assert!(matches!(fsm.current(), AssistantState::Error { .. }));
+
+        let recovered = fsm.apply(FsmEvent::Wake {
+            source: ActivationSource::WakeWord,
+            greeting: "Hey, Sir, how are you doing?".to_string(),
+            already_listening_reply: Some("I am here with you, Sir.".to_string()),
+        });
+        assert!(recovered.changed);
+        assert!(matches!(recovered.state, AssistantState::Listening { .. }));
+        assert!(recovered
+            .effects
+            .contains(&StateEffect::SpeakGreeting("Hey, Sir, how are you doing?".to_string())));
     }
 
     #[test]
