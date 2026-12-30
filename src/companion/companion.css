@@ -1,0 +1,69 @@
+html[data-window="companion"],
+html[data-window="companion"] body,
+html[data-window="companion"] #root {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: transparent !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.orb-overlay-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  cursor: grab;
+}
+
+.orb-overlay-root.dragging {
+  cursor: grabbing;
+}
+
+.orb-overlay-root.resizing {
+  cursor: nwse-resize;
+}
+
+/* Prevent JarvisOrb hover scale from fighting resize handle coordinates */
+.orb-overlay-root .hud-core-btn {
+  cursor: inherit;
+}
+
+.orb-overlay-root.dragging .hud-core-btn,
+.orb-overlay-root.resizing .hud-core-btn {
+  transform: none;
+}
+
+/* Subtle bottom-right rim resize handle — invisible until you hover the orb */
+.orb-resize-handle {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(56, 189, 248, 0.85);
+  border-radius: 50%;
+  background: rgba(9, 9, 11, 0.45);
+  opacity: 0;
+  cursor: nwse-resize;
+  transition: opacity 0.18s ease, background 0.15s ease, transform 0.15s ease;
+}
+
+.orb-overlay-root:hover .orb-resize-handle,
+.orb-overlay-root.resizing .orb-resize-handle {
+  opacity: 0.9;
+}
+
+.orb-resize-handle:hover {
+  background: rgba(56, 189, 248, 0.22);
+  transform: scale(1.08);
+}
