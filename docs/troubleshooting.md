@@ -37,7 +37,7 @@ That is intentional (`FR-13` truthful reporting): Jarvis verifies external resul
 
 ## Windows SmartScreen says "Windows protected your PC"
 
-Jarvis's Windows installers are not Authenticode code-signed. Click **More info → Run anyway**. Always download installers from this repository's [Releases](../../releases) page.
+Jarvis's Windows installers are not Authenticode code-signed. Click **More info → Run anyway**. Always download installers from this repository's [Releases](https://github.com/Slim-Hady/Jarvis/releases) page.
 
 ## `.deb` install fails or AppImage won't run on Linux
 
@@ -49,7 +49,7 @@ Jarvis's Windows installers are not Authenticode code-signed. Click **More info 
 
 ## Updates aren't installing automatically
 
-- Built-in signed updates require reaching GitHub's release feed for this repository. **While `Slim-Hady/Jarvis` is private, GitHub returns 404 for unauthenticated release downloads** — Jarvis intentionally skips silently on startup and explains this when you click **Check for updates**. Download the latest installer from [Releases](../../releases) while private, or make the repository public.
+- Built-in signed updates require reaching GitHub's release feed for this repository. **While `Slim-Hady/Jarvis` is private, GitHub returns 404 for unauthenticated release downloads** — Jarvis intentionally skips silently on startup and explains this when you click **Check for updates**. Download the latest installer from [Releases](https://github.com/Slim-Hady/Jarvis/releases) while private, or make the repository public.
 - On Linux, built-in updates apply to the **AppImage** (it updates itself in place). If you installed `.deb`, download and install the newer `.deb` instead.
 
 ## Quitting completely vs running in the background

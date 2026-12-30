@@ -122,7 +122,7 @@ TABLE=$(cat <<EOF
 2. Turn **Wake Word** on (opt-in — microphone stays closed when off) or click the mic button.
 3. Open **Settings → Models** to pick your AI provider (OpenCode CLI, Groq API, local Ollama / OpenAI-compatible server, or custom endpoint).
 
-**Updates and private repositories:** signed updates work automatically from GitHub Releases on public repositories (AppImage on Linux, NSIS on Windows). While the repository is private or when installed from `.deb`, download the newer installer from the [Releases](../../releases) page.
+**Updates and private repositories:** signed updates work automatically from GitHub Releases on public repositories (AppImage on Linux, NSIS on Windows). While the repository is private or when installed from `.deb`, download the newer installer from the [Releases](https://github.com/$REPO/releases) page.
 
 **Windows SmartScreen:** the installer is not Authenticode code-signed yet, so Windows may show *"Windows protected your PC"*. Click **More info**, then **Run anyway**.
 

@@ -9,10 +9,10 @@
 Say **"Hey Jarvis"** to wake, then speak naturally.<br>
 It opens apps and sites, controls volume and media, works inside your real logged-in browser tabs, and replies out loud with your choice of OpenCode, Groq, or local AI models.
 
-<a href="../../releases/latest/download/Jarvis-Windows-Setup.exe"><img src="docs/media/download-windows.svg" width="300" alt="Download Jarvis for Windows"></a>
-<a href="../../releases/latest/download/Jarvis-Linux.AppImage"><img src="docs/media/download-linux.svg" width="300" alt="Download Jarvis for Linux"></a>
+<a href="https://github.com/Slim-Hady/Jarvis/releases/latest/download/Jarvis-Windows-Setup.exe"><img src="docs/media/download-windows.svg" width="300" alt="Download Jarvis for Windows"></a>
+<a href="https://github.com/Slim-Hady/Jarvis/releases/latest/download/Jarvis-Linux.AppImage"><img src="docs/media/download-linux.svg" width="300" alt="Download Jarvis for Linux"></a>
 
-<sub>Version 0.1.0 · Windows 10 (22H2) and 11, Linux x86_64 · free and open source (MIT) · offline wake word, speech-to-text, and speech synthesis by default<br>Not sure which file? The <a href="../../releases/latest">release page</a> has a table for every system · <a href="../../releases">all versions</a><br>While this repository is private, release downloads require signing in with an account that has access.</sub>
+<sub>Version 0.1.0 · Windows 10 (22H2) and 11, Linux x86_64 · free and open source (MIT) · offline wake word, speech-to-text, and speech synthesis by default<br>Not sure which file? The <a href="https://github.com/Slim-Hady/Jarvis/releases/latest">release page</a> has a table for every system · <a href="https://github.com/Slim-Hady/Jarvis/releases">all versions</a><br>While this repository is private, release downloads require signing in with an account that has access.</sub>
 
 <br>
 
@@ -94,7 +94,7 @@ The Iron-Man-style floating HUD orb is **off by default** to keep Jarvis a clean
 
 ### 1. Install it
 
-Every installer on the [release page](../../releases/latest) is named after its system: `Jarvis-Windows-Setup.exe`, `Jarvis-Windows.msi`, `Jarvis-Linux-Debian-Ubuntu.deb`, and `Jarvis-Linux.AppImage`.
+Every installer on the [release page](https://github.com/Slim-Hady/Jarvis/releases/latest) is named after its system: `Jarvis-Windows-Setup.exe`, `Jarvis-Windows.msi`, `Jarvis-Linux-Debian-Ubuntu.deb`, and `Jarvis-Linux.AppImage`.
 
 **Windows 10 (22H2) / 11 (64-bit)**: download `Jarvis-Windows-Setup.exe` and run it. It is a standard NSIS installer:
 
