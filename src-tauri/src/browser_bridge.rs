@@ -128,15 +128,50 @@ pub struct BrowserBridge {
 }
 
 impl BrowserBridge {
-    pub fn new() -> Self {
-        let extension_dir = resolve_extension_dir();
+    /// Creates a bridge whose unpacked extensions live in a persistent per-user
+    /// folder (`<data_dir>/browser-bridge/{firefox,chromium}`).
+    pub fn new(extension_root: PathBuf) -> Self {
         Self {
             inner: Arc::new(Mutex::new(BridgeInner {
                 client: None,
                 pending: HashMap::new(),
             })),
             next_id: Arc::new(AtomicU64::new(1)),
-            extension_dir,
+            extension_dir: extension_root,
+        }
+    }
+
+    /// Copies the bundled (or dev checkout) Firefox and Chromium extension bundles
+    /// into the persistent per-user folder so browsers never load from an ephemeral
+    /// AppImage mount path. Only rewrites files whose contents actually changed.
+    pub fn sync_bundled_extensions(&self, resource_dir: Option<&std::path::Path>) {
+        for (src_name, dest_name) in [
+            ("browser-bridge", "firefox"),
+            ("browser-bridge-chromium", "chromium"),
+        ] {
+            let Some(src_dir) = find_extension_source(src_name, dest_name, resource_dir) else {
+                warn!(
+                    target: "jarvis::browser_bridge",
+                    bundle = src_name,
+                    "could not locate browser extension source files to sync"
+                );
+                continue;
+            };
+            let dest_dir = self.extension_dir.join(dest_name);
+            if let Err(err) = copy_extension_files(&src_dir, &dest_dir) {
+                warn!(
+                    target: "jarvis::browser_bridge",
+                    bundle = src_name,
+                    error = %err,
+                    "failed to sync browser extension files"
+                );
+            } else {
+                info!(
+                    target: "jarvis::browser_bridge",
+                    dest = %dest_dir.display(),
+                    "browser extension files synced to persistent data directory"
+                );
+            }
         }
     }
 
@@ -222,7 +257,7 @@ impl BrowserBridge {
             let mut guard = self.inner.lock().await;
             let Some(ref client) = guard.client else {
                 return Err(
-                    "Jarvis Browser Extension is not connected. Load it in Firefox from Settings → Desktop & Power."
+                    "Jarvis Browser Extension is not connected. Load `firefox` or `chromium` from Settings → Desktop & Power → Extension Folder."
                         .to_string(),
                 );
             };
@@ -258,30 +293,101 @@ impl BrowserBridge {
 
 impl Default for BrowserBridge {
     fn default() -> Self {
-        Self::new()
+        Self::new(crate::config::AppPaths::resolve_default().root_dir.join("browser-bridge"))
     }
 }
 
-fn resolve_extension_dir() -> PathBuf {
-    if let Ok(cwd) = std::env::current_dir() {
-        for candidate in [
-            cwd.join("extensions/browser-bridge"),
-            cwd.join("../extensions/browser-bridge"),
-        ] {
-            if candidate.is_dir() {
-                return candidate.canonicalize().unwrap_or(candidate);
-            }
-        }
+fn is_complete_extension_dir(dir: &std::path::Path) -> bool {
+    ["manifest.json", "background.js", "content.js"]
+        .iter()
+        .all(|name| dir.join(name).is_file())
+}
+
+fn find_extension_source(
+    src_name: &str,
+    dest_name: &str,
+    resource_dir: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+
+    if let Some(res) = resource_dir {
+        candidates.push(res.join("browser-bridge").join(dest_name));
+        candidates.push(res.join(src_name));
+        candidates.push(res.join("extensions").join(src_name));
+        candidates.push(res.join("resources").join(src_name));
     }
     if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().take(5) {
-            let candidate = ancestor.join("extensions/browser-bridge");
-            if candidate.is_dir() {
-                return candidate;
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("browser-bridge").join(dest_name));
+            candidates.push(exe_dir.join("resources").join(src_name));
+        }
+    }
+
+    // Development checkout fallbacks (not present on end-user machines unless cloned).
+    let manifest_extensions = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../extensions");
+    candidates.push(manifest_extensions.join(src_name));
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("extensions").join(src_name));
+        candidates.push(cwd.join("../extensions").join(src_name));
+    }
+
+    candidates
+        .into_iter()
+        .find(|dir| is_complete_extension_dir(dir))
+        .and_then(|dir| dir.canonicalize().ok().or(Some(dir)))
+}
+
+fn copy_extension_files(src_dir: &std::path::Path, dest_dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("create {}: {e}", dest_dir.display()))?;
+    for name in ["manifest.json", "background.js", "content.js"] {
+        let src_path = src_dir.join(name);
+        let dest_path = dest_dir.join(name);
+        let bytes = std::fs::read(&src_path)
+            .map_err(|e| format!("read {}: {e}", src_path.display()))?;
+        let unchanged = std::fs::read(&dest_path)
+            .map(|existing| existing == bytes)
+            .unwrap_or(false);
+        if !unchanged {
+            std::fs::write(&dest_path, &bytes)
+                .map_err(|e| format!("write {}: {e}", dest_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Extracts an HTTP header value case-insensitively from raw handshake headers.
+pub fn extract_http_header<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
+    raw.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            Some(v.trim())
+        } else {
+            None
+        }
+    })
+}
+
+/// Only unpacked/signed browser extensions (`moz-extension://` or `chrome-extension://`)
+/// may connect to the local bridge. Web pages (`https://...`, `http://localhost:...`)
+/// are rejected so visiting a malicious site cannot read tab URLs or DOM snapshots.
+pub fn is_allowed_extension_origin(origin: Option<&str>) -> bool {
+    let Some(o) = origin.map(str::trim) else {
+        return false;
+    };
+    for prefix in ["moz-extension://", "chrome-extension://"] {
+        if let Some(rest) = o.strip_prefix(prefix) {
+            let host = rest.split('/').next().unwrap_or("");
+            if !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+            {
+                return true;
             }
         }
     }
-    PathBuf::from("extensions/browser-bridge")
+    false
 }
 
 async fn handle_ws_client(
@@ -309,16 +415,16 @@ async fn handle_ws_client(
     }
 
     let req_text = String::from_utf8_lossy(&buf);
-    let sec_key = req_text
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            if k.trim().eq_ignore_ascii_case("sec-websocket-key") {
-                Some(v.trim().to_string())
-            } else {
-                None
-            }
-        })
+    let origin = extract_http_header(&req_text, "origin");
+    if !is_allowed_extension_origin(origin) {
+        let forbidden =
+            b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        let _ = stream.write_all(forbidden).await;
+        return Err("Rejected WebSocket connection: Origin is not a browser extension".to_string());
+    }
+
+    let sec_key = extract_http_header(&req_text, "sec-websocket-key")
+        .map(str::to_string)
         .ok_or_else(|| "Missing Sec-WebSocket-Key header".to_string())?;
 
     let accept = compute_ws_accept(&sec_key);
@@ -607,6 +713,53 @@ fn base64_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_origin_allowlist_blocks_web_pages() {
+        assert!(is_allowed_extension_origin(Some("moz-extension://b7a1c2d3-1234")));
+        assert!(is_allowed_extension_origin(Some("chrome-extension://abcdefghijklmnopqrstuvwxyzabcdef")));
+        assert!(!is_allowed_extension_origin(None));
+        assert!(!is_allowed_extension_origin(Some("https://evil.example.com")));
+        assert!(!is_allowed_extension_origin(Some("http://localhost:1420")));
+        assert!(!is_allowed_extension_origin(Some("moz-extension://")));
+        assert!(!is_allowed_extension_origin(Some("chrome-extension://")));
+    }
+
+    #[test]
+    fn http_header_parser_is_case_insensitive_and_skips_request_line() {
+        let raw = "GET / HTTP/1.1\r\nHost: 127.0.0.1:47892\r\nOrigin: moz-extension://abc\r\nSec-WebSocket-Key: dGhl\r\n\r\n";
+        assert_eq!(extract_http_header(raw, "origin"), Some("moz-extension://abc"));
+        assert_eq!(extract_http_header(raw, "SEC-WEBSOCKET-KEY"), Some("dGhl"));
+        assert_eq!(extract_http_header(raw, "host"), Some("127.0.0.1:47892"));
+        assert_eq!(extract_http_header(raw, "x-missing"), None);
+    }
+
+    #[test]
+    fn sync_bundled_extensions_copies_mapped_resource_layout() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let res_dir = tmp.path().join("res");
+        for (dest, ver) in [("firefox", "ff"), ("chromium", "cr")] {
+            let dir = res_dir.join("browser-bridge").join(dest);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("manifest.json"), format!("{{\"v\":\"{ver}\"}}")).unwrap();
+            std::fs::write(dir.join("background.js"), "connect();").unwrap();
+            std::fs::write(dir.join("content.js"), "/* dom */").unwrap();
+        }
+        let bridge = BrowserBridge::new(tmp.path().join("data").join("browser-bridge"));
+        bridge.sync_bundled_extensions(Some(&res_dir));
+
+        assert!(bridge
+            .extension_dir()
+            .join("firefox/manifest.json")
+            .is_file());
+        assert!(bridge
+            .extension_dir()
+            .join("chromium/manifest.json")
+            .is_file());
+        let content =
+            std::fs::read_to_string(bridge.extension_dir().join("chromium/manifest.json")).unwrap();
+        assert!(content.contains("\"cr\""));
+    }
 
     #[test]
     fn rfc6455_accept_key_matches_standard_test_vector() {

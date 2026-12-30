@@ -13,6 +13,7 @@ pub mod commands;
 pub mod config;
 pub mod desktop;
 pub mod memory;
+pub mod os_util;
 pub mod providers;
 pub mod shortcuts;
 pub mod state;
@@ -101,6 +102,7 @@ impl AppRuntime {
         let initial_shortcuts = loaded.config.enabled_shortcut_phrases();
         let memory_path = paths.root_dir.join("conversation.json");
         let memory = ConversationMemory::load(memory_path);
+        let extension_root = paths.root_dir.join("browser-bridge");
         Ok(Self {
             fsm: Mutex::new(StateMachine::new()),
             config: RwLock::new(loaded.config),
@@ -112,7 +114,7 @@ impl AppRuntime {
             last_activity_at: Arc::new(Mutex::new(Instant::now())),
             reminder_stop: Arc::new(AtomicBool::new(false)),
             memory: Arc::new(Mutex::new(memory)),
-            browser_bridge: BrowserBridge::new(),
+            browser_bridge: BrowserBridge::new(extension_root),
             ai_busy: Arc::new(AtomicBool::new(false)),
             is_quitting: Arc::new(AtomicBool::new(false)),
         })
@@ -1133,6 +1135,10 @@ pub fn run() {
             // Pre-warm the wake greeting and already-listening reply in RAM so both speak immediately.
             runtime.prewarm_voice_phrases(&cfg);
             runtime.start_awake_reminder_loop(handle.clone());
+            let resource_dir = handle.path().resource_dir().ok();
+            runtime
+                .browser_bridge()
+                .sync_bundled_extensions(resource_dir.as_deref());
             runtime.browser_bridge().start();
 
             // Honor persisted opt-in wake_word_enabled only if models/runtime are genuinely ready.

@@ -1,14 +1,21 @@
 /**
- * Jarvis Browser Bridge — Persistent Background Script
- * Maintains a lightweight WebSocket connection to ws://127.0.0.1:47892
- * and executes tab & in-page commands requested by your local Jarvis runtime.
+ * Jarvis Browser Bridge — Unified Firefox (MV2) & Chromium (MV3) Background Script
+ * Maintains a WebSocket connection to ws://127.0.0.1:47892 and executes tab and
+ * in-page commands requested by your local Jarvis runtime.
+ *
+ * Security invariants:
+ * - Connects only to loopback 127.0.0.1:47892.
+ * - Never reads, types, or stores passwords (content.js excludes type="password").
+ * - Only navigates tabs to http:// or https:// URLs (rejects javascript:, file:, data:).
  */
 const api = typeof browser !== "undefined" ? browser : chrome;
 const BRIDGE_URL = "ws://127.0.0.1:47892";
 const BROWSER_NAME = navigator.userAgent.includes("Firefox") ? "Firefox" : "Chromium";
+const KEEPALIVE_ALARM = "jarvis-bridge-keepalive";
 
 let ws = null;
 let reconnectTimer = null;
+let pingTimer = null;
 
 function scheduleReconnect() {
   if (reconnectTimer) return;
@@ -19,6 +26,19 @@ function scheduleReconnect() {
 }
 
 function connect() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  if (ws) {
+    try {
+      ws.onclose = null;
+      ws.close();
+    } catch {
+      // ignore stale socket
+    }
+    ws = null;
+  }
+
   try {
     ws = new WebSocket(BRIDGE_URL);
   } catch {
@@ -28,6 +48,16 @@ function connect() {
 
   ws.onopen = () => {
     ws.send(JSON.stringify({ type: "hello", browser: BROWSER_NAME }));
+    // Keep MV3 service worker active while WebSocket traffic is flowing.
+    if (pingTimer) clearInterval(pingTimer);
+    pingTimer = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+      } else if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    }, 20000);
   };
 
   ws.onmessage = async (event) => {
@@ -53,6 +83,10 @@ function connect() {
 
   ws.onclose = () => {
     ws = null;
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
     scheduleReconnect();
   };
 
@@ -65,10 +99,51 @@ function connect() {
   };
 }
 
+// MV3 service workers can be suspended by Chromium when idle or offline. An alarm
+// wakes the worker periodically and reconnects if the socket dropped.
+if (api.alarms) {
+  try {
+    api.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+    api.alarms.onAlarm.addListener((alarm) => {
+      if (alarm && alarm.name === KEEPALIVE_ALARM) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          connect();
+        } else {
+          // Extension API activity also resets Chromium's service-worker idle timer.
+          api.runtime.getPlatformInfo(() => {});
+        }
+      }
+    });
+  } catch {
+    // Firefox MV2 without alarms permission simply relies on persistent script + setTimeout.
+  }
+}
+
 function sendSafe(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(obj));
   }
+}
+
+function safeHttpUrl(rawValue, { allowEmpty = false } = {}) {
+  const raw = String(rawValue || "").trim();
+  if (!raw) {
+    if (allowEmpty) return null;
+    throw new Error("Navigation URL is empty.");
+  }
+  const lower = raw.toLowerCase();
+  let url;
+  if (lower.startsWith("http://") || lower.startsWith("https://")) {
+    url = raw;
+  } else if (raw.includes(":") && !/^localhost:\d+/i.test(raw) && !/^127\.0\.0\.1:\d+/i.test(raw)) {
+    throw new Error("Only http:// and https:// URLs are allowed.");
+  } else {
+    url = (/^localhost:\d+/i.test(raw) || /^127\.0\.0\.1:\d+/i.test(raw) ? "http://" : "https://") + raw;
+  }
+  if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+    throw new Error("Invalid http(s) URL.");
+  }
+  return url;
 }
 
 async function getActiveTab() {
@@ -79,6 +154,17 @@ async function getActiveTab() {
   throw new Error("No active browser tab found.");
 }
 
+async function injectContentScript(tabId) {
+  if (api.scripting && typeof api.scripting.executeScript === "function") {
+    await api.scripting.executeScript({
+      target: { tabId },
+      files: ["content.js"]
+    });
+  } else {
+    await api.tabs.executeScript(tabId, { file: "content.js" });
+  }
+}
+
 async function sendToTabContent(tabId, cmd, args) {
   try {
     const res = await api.tabs.sendMessage(tabId, { cmd, args });
@@ -87,7 +173,7 @@ async function sendToTabContent(tabId, cmd, args) {
   } catch (err) {
     // Attempt on-demand script injection if the tab was opened before extension loaded.
     try {
-      await api.tabs.executeScript(tabId, { file: "content.js" });
+      await injectContentScript(tabId);
       const retry = await api.tabs.sendMessage(tabId, { cmd, args });
       if (retry && retry.ok) return retry.data;
       throw new Error((retry && retry.error) || `In-page action '${cmd}' failed.`);
@@ -102,7 +188,12 @@ async function sendToTabContent(tabId, cmd, args) {
 async function dispatchCommand(cmd, args) {
   if (cmd === "get_state") {
     const allTabs = await api.tabs.query({});
-    const active = allTabs.find((t) => t.active) || allTabs[0] || null;
+    let active = null;
+    try {
+      active = await getActiveTab();
+    } catch {
+      active = allTabs.find((t) => t.active) || allTabs[0] || null;
+    }
     let elements = [];
     let page_excerpt = "";
 
@@ -137,19 +228,15 @@ async function dispatchCommand(cmd, args) {
 
   if (cmd === "navigate") {
     const tab = await getActiveTab();
-    const raw = String(args.url || "").trim();
-    if (!raw) throw new Error("Navigation URL is empty.");
-    const url = raw.includes("://") || raw.startsWith("about:") ? raw : `https://${raw}`;
+    const url = safeHttpUrl(args.url);
     await api.tabs.update(tab.id, { url });
     return { url, title: tab.title || url };
   }
 
   if (cmd === "new_tab") {
-    const raw = String(args.url || "").trim();
+    const url = safeHttpUrl(args.url, { allowEmpty: true });
     const createProps = { active: true };
-    if (raw) {
-      createProps.url = raw.includes("://") || raw.startsWith("about:") ? raw : `https://${raw}`;
-    }
+    if (url) createProps.url = url;
     const created = await api.tabs.create(createProps);
     return { id: created.id, url: createProps.url || "about:newtab" };
   }
@@ -165,8 +252,9 @@ async function dispatchCommand(cmd, args) {
     );
     if (!match) throw new Error(`No open tab matches "${args.query}".`);
     await api.tabs.update(match.id, { active: true });
-    if (match.windowId) {
-      await api.windows.update(match.windowId, { focused: true }).catch(() => {});
+    if (match.windowId && api.windows) {
+      const p = api.windows.update(match.windowId, { focused: true });
+      if (p && typeof p.catch === "function") p.catch(() => {});
     }
     return { id: match.id, title: match.title, url: match.url };
   }
