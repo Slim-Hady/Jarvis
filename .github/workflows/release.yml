@@ -80,12 +80,10 @@ jobs:
           releaseBody: |
             Open-source, voice-first autonomous desktop agent for Windows 10/11 and Linux.
 
-            ### What's new in v0.2.0
-            - **Real-Time Gemini Live Voice & Screen Eyes (`gemini-live-1`):** ~350 ms speech-to-speech across 70+ languages (Arabic, English, German, etc.) with built-in Google Search, async tools, and opt-in 1 FPS desktop screen vision
-            - **Cross-Model Neural Voice (`Fola` on every model):** Choose between streaming Gemini Neural TTS (`Fola`, `Puck`, `Aoede`, etc.) across Groq, OpenCode, Local Ollama, and Workspaces — or 100% offline Piper (`Ryan`)
-            - **15-Step Autonomous Desktop Agent + Review / Full Access Mode:** Native structured tool calling, live step timeline (`JobActivityCard`), coordinate-grid screen vision with post-click red-crosshair & pixel-diff verification, cross-OS mouse/keyboard, files, shell, OpenCode coding delegation, and `ffmpeg` video editing
-            - **Workspaces & Living `plan.md`:** Persistent per-project and learning workspaces with live Markdown checklists, web research, and resizable panels
-            - **Zero-Setup Browser Control & Cross-OS Parity:** Respects your system default browser (Firefox, Edge, Chrome, Brave), zero Pop!_OS-only hardcodes across Windows 10/11 and Linux DEs (GNOME, KDE, COSMIC, XFCE, Hyprland, X11)
+            ### What's new in v0.2.1
+            - **Pure-Rust Screen Vision Engine (~60× faster, Windows + Linux parity):** Replaced Python/Pillow screen processing with pure in-process Rust (`image` crate — ~20 ms per frame, zero Python or `ffmpeg` dependency on Windows or Linux, cached display layout, and single-pass post-click verification + luma pixel-diff)
+            - **Cool & Quiet CPU + Lower RAM:** Continuous **Screen Eyes** now starts **Off** by default on launch and uses 3 s adaptive frame-diff skipping when toggled on (0 bytes sent on static screens); lightweight GPU-composited orb with `visibilitychange` auto-pause cuts idle/minimized WebKit CPU to ~0%; ONNX Runtime memory tuning, Linux heap trimming (`malloc_trim`), and detached child-process reaping eliminate `<defunct>` browser entries
+            - **Strict Per-Turn Language Mirroring & Faster Gemini Live:** Always replies in the exact language of your latest utterance (English → English, Arabic → Arabic, German → German — never stuck in earlier history language), paired with low-latency `thinkingLevel: "LOW"` and snappier tool turnaround
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

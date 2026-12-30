@@ -28,6 +28,11 @@
   <url type="homepage">https://github.com/Slim-Hady/Jarvis</url>
   <url type="bugtracker">https://github.com/Slim-Hady/Jarvis/issues</url>
   <releases>
+    <release version="0.2.1" date="2026-12-30">
+      <description>
+        <p>Major performance, CPU/fan, and voice accuracy release: pure-Rust screen vision engine (20 ms, zero Python/Pillow dependency across Windows and Linux), strict per-turn language mirroring so English never locks into Arabic, low-latency Gemini Live thinking, adaptive Screen Eyes starting off by default, lightweight GPU-composited orb UI, ONNX memory trimming, and clean child-process reaping.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-30">
       <description>
         <p>Real-time Gemini Live voice and opt-in Screen Eyes vision, cross-model Gemini Neural TTS (Fola across 70+ languages), persistent Workspaces with plan.md roadmaps, 15-step autonomous desktop agent with Review and Full Access modes, coordinate-grid vision verification, and ffmpeg media editing.</p>
