@@ -14,7 +14,7 @@ All Windows and Linux installers are built on GitHub-hosted clean runners (`wind
 
 ### Testing status (honest summary)
 
-- **Linux (Pop!_OS / COSMIC Wayland)**: developed and run on real hardware; unit tests (60 unit tests including live local STT/KWS fixtures when present) pass; `.deb` and `.AppImage` bundles are built and inspected.
+- **Linux (Pop!_OS / COSMIC Wayland)**: developed and run on real hardware; unit tests (60 tests including live local STT/KWS fixtures when present) pass; `.deb` and `.AppImage` bundles are built and inspected.
 - **Windows 10 / 11**: native WASAPI audio, Core Audio volume, Win32 Credential Manager, Registry autostart, and desktop actions are implemented and cross-checked for `x86_64-pc-windows-msvc`; CI compiles and runs unit tests on real Windows Server runners. Not yet hand-tested on physical Windows 10/11 hardware by the maintainer.
 
 ## Windows prerequisites
