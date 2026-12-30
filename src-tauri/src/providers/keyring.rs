@@ -3,9 +3,12 @@
 //!
 //! - Linux: `secret-tool` (Freedesktop Secret Service / GNOME Keyring / COSMIC Keyring)
 //! - macOS: `security` Keychain CLI
-//! - Windows: Windows Credential Vault via PowerShell (`Windows.Security.Credentials.PasswordVault`)
+//! - Windows: Windows Credential Manager via native Win32 `CredWriteW` / `CredReadW` /
+//!   `CredDeleteW` (DPAPI-encrypted per user, ~1 ms, zero PowerShell subprocesses)
 
+#[cfg(target_os = "linux")]
 use std::io::Write;
+#[cfg(not(target_os = "windows"))]
 use std::process::{Command, Stdio};
 
 pub const KEYRING_SERVICE: &str = "jarvis";
@@ -132,29 +135,25 @@ pub fn store_secret(account: &str, label: &str, secret: &str) -> Result<(), Stri
 
     #[cfg(target_os = "windows")]
     {
-        let _ = label;
-        // Pass the secret via environment variable on the child process so it stays off CLI args.
-        let script = format!(
-            "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]; \
-             $v = New-Object Windows.Security.Credentials.PasswordVault; \
-             try {{ $old = $v.Retrieve('{KEYRING_SERVICE}', '{account}'); $v.Remove($old) }} catch {{}}; \
-             $cred = New-Object Windows.Security.Credentials.PasswordCredential('{KEYRING_SERVICE}', '{account}', $env:JARVIS_SECRET_VALUE); \
-             $v.Add($cred)"
-        );
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .env("JARVIS_SECRET_VALUE", trimmed)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("Windows Credential Vault unavailable: {e}"))?;
+        use windows::core::PWSTR;
+        use windows::Win32::Security::Credentials::{
+            CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+        };
 
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to save key in Windows Credential Vault: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
+        let mut target_w = to_wide_null(&format!("{KEYRING_SERVICE}:{account}"));
+        let mut user_w = to_wide_null(label);
+        let secret_bytes = trimmed.as_bytes();
+        let mut cred = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(target_w.as_mut_ptr()),
+            UserName: PWSTR(user_w.as_mut_ptr()),
+            CredentialBlobSize: secret_bytes.len() as u32,
+            CredentialBlob: secret_bytes.as_ptr() as *mut u8,
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            ..Default::default()
+        };
+        unsafe { CredWriteW(&mut cred, 0) }
+            .map_err(|e| format!("Failed to save key in Windows Credential Manager: {e}"))?;
         Ok(())
     }
 }
@@ -213,23 +212,26 @@ pub fn get_secret(account: &str) -> Result<Option<String>, String> {
 
     #[cfg(target_os = "windows")]
     {
-        let script = format!(
-            "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]; \
-             $v = New-Object Windows.Security.Credentials.PasswordVault; \
-             try {{ $c = $v.Retrieve('{KEYRING_SERVICE}', '{account}'); $c.RetrievePassword(); Write-Output $c.Password }} catch {{ exit 1 }}"
-        );
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("Windows Credential Vault unavailable: {e}"))?;
+        use std::ffi::c_void;
+        use windows::core::PCWSTR;
+        use windows::Win32::Security::Credentials::{
+            CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
+        };
 
-        if !output.status.success() {
+        let target_w = to_wide_null(&format!("{KEYRING_SERVICE}:{account}"));
+        let mut ptr: *mut CREDENTIALW = std::ptr::null_mut();
+        if unsafe { CredReadW(PCWSTR(target_w.as_ptr()), CRED_TYPE_GENERIC, None, &mut ptr) }.is_err()
+            || ptr.is_null()
+        {
             return Ok(None);
         }
-        let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let value = unsafe {
+            let cred = &*ptr;
+            let bytes =
+                std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize);
+            String::from_utf8_lossy(bytes).trim_end_matches('\0').to_string()
+        };
+        unsafe { CredFree(ptr as *const c_void) };
         Ok((!value.is_empty()).then_some(value))
     }
 }
@@ -273,18 +275,18 @@ pub fn delete_secret(account: &str) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        let script = format!(
-            "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]; \
-             $v = New-Object Windows.Security.Credentials.PasswordVault; \
-             try {{ $c = $v.Retrieve('{KEYRING_SERVICE}', '{account}'); $v.Remove($c) }} catch {{}}"
-        );
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        use windows::core::PCWSTR;
+        use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+
+        let target_w = to_wide_null(&format!("{KEYRING_SERVICE}:{account}"));
+        let _ = unsafe { CredDeleteW(PCWSTR(target_w.as_ptr()), CRED_TYPE_GENERIC, None) };
         Ok(())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Returns `true` when the named secret exists and is non-empty in the OS Secure Keyring.

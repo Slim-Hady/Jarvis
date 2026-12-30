@@ -583,15 +583,104 @@ pub fn sync_start_on_login(enabled: bool, assistant_name: &str) -> Result<(), St
         Ok(())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = (enabled, assistant_name);
+        use std::ffi::c_void;
+        use windows::core::w;
+        use windows::Win32::System::Registry::{
+            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+            RRF_RT_REG_SZ,
+        };
+
+        let _ = assistant_name;
+        let run_subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        let value_name = w!("Jarvis");
+
+        if !enabled {
+            let err = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, run_subkey, value_name) };
+            // 0 = ERROR_SUCCESS, 2 = ERROR_FILE_NOT_FOUND (already absent).
+            if err.0 == 0 || err.0 == 2 {
+                info!(target: "jarvis::config", "removed Windows startup Run entry");
+                return Ok(());
+            }
+            return Err(format!(
+                "Failed to remove Windows startup entry (Registry error {})",
+                err.0
+            ));
+        }
+
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to resolve current executable: {e}"))?;
+        let cmd_line = format!("\"{}\"", exe.display());
+        let wide: Vec<u16> = cmd_line.encode_utf16().chain(std::iter::once(0)).collect();
+        let set_err = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                run_subkey,
+                value_name,
+                REG_SZ.0,
+                Some(wide.as_ptr() as *const c_void),
+                (wide.len() * 2) as u32,
+            )
+        };
+        if set_err.0 != 0 {
+            return Err(format!(
+                "Failed to write Windows startup Run entry (Registry error {})",
+                set_err.0
+            ));
+        }
+
+        // Read back to truthfully verify persistence (`FR-13`).
+        let mut byte_len: u32 = 0;
+        let q_err = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                run_subkey,
+                value_name,
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&mut byte_len),
+            )
+        };
+        if q_err.0 != 0 || byte_len == 0 {
+            return Err("Windows startup entry did not persist in Registry".to_string());
+        }
+        let mut buf = vec![0u16; (byte_len as usize) / 2 + 2];
+        let read_err = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                run_subkey,
+                value_name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                Some(&mut byte_len),
+            )
+        };
+        if read_err.0 != 0 {
+            return Err("Failed to verify Windows startup entry in Registry".to_string());
+        }
+        let stored = String::from_utf16_lossy(&buf[..(byte_len as usize / 2).min(buf.len())]);
+        let stored_clean = stored.trim_end_matches('\0');
+        if stored_clean != cmd_line {
+            return Err(format!(
+                "Windows startup entry mismatch after write ('{stored_clean}')"
+            ));
+        }
+
         info!(
             target: "jarvis::config",
-            enabled,
-            "start_on_login updated in config (platform autostart integration pending)"
+            path = %exe.display(),
+            "enabled Windows startup Run entry (HKCU\\...\\Run)"
         );
         Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (enabled, assistant_name);
+        Err("Start on login is not supported on this OS".to_string())
     }
 }
 

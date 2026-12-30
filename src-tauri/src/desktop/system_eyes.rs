@@ -5,7 +5,9 @@
 //! "what is taking so much usage on my laptop?" or "why is my fan loud?" in real time.
 
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 
 /// Aggregated live CPU & RAM footprint for one logical desktop application.
@@ -48,6 +50,15 @@ pub fn normalize_process_group(comm: &str) -> String {
     }
     if lower.starts_with("chrome") || lower.starts_with("google-chrome") || lower.starts_with("chromium") {
         return "Chrome".to_string();
+    }
+    if lower == "msedge" || lower.starts_with("msedge") {
+        return "Microsoft Edge".to_string();
+    }
+    if lower == "windowsterminal" || lower == "wt" || lower == "windows_terminal" {
+        return "Terminal".to_string();
+    }
+    if lower == "explorer" {
+        return "File Explorer".to_string();
     }
     if lower.starts_with("brave") {
         return "Brave".to_string();
@@ -141,6 +152,31 @@ fn read_memory_stats() -> (f32, f32, f32) {
         let swap_gb = swap_total_kb.saturating_sub(swap_free_kb) as f32 / 1_048_576.0;
         return (used_gb, total_gb, swap_gb);
     }
+    #[cfg(target_os = "windows")]
+    {
+        use std::mem::size_of;
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+        unsafe {
+            let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+            status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut status).is_ok() {
+                let total_kb = status.ullTotalPhys / 1024;
+                let avail_kb = status.ullAvailPhys / 1024;
+                let ram_used_kb = total_kb.saturating_sub(avail_kb);
+                let commit_used_kb = status
+                    .ullTotalPageFile
+                    .saturating_sub(status.ullAvailPageFile)
+                    / 1024;
+                let swap_kb = commit_used_kb.saturating_sub(ram_used_kb);
+                return (
+                    ram_used_kb as f32 / 1_048_576.0,
+                    total_kb as f32 / 1_048_576.0,
+                    swap_kb as f32 / 1_048_576.0,
+                );
+            }
+        }
+    }
     (0.0, 0.0, 0.0)
 }
 
@@ -201,65 +237,190 @@ fn read_battery_status() -> Option<(u8, String)> {
             return Some((cap, status));
         }
     }
-    None
-}
-
-/// Groups live process CPU & RSS totals by application using a single fast `ps` call (`< 15 ms`).
-fn read_grouped_top_apps() -> (Vec<AppUsage>, Vec<AppUsage>) {
-    let mut grouped: HashMap<String, (f32, f32)> = HashMap::new();
-
-    #[cfg(not(target_os = "windows"))]
-    if let Ok(out) = Command::new("ps")
-        .args(["-eo", "pcpu=,rss=,comm="])
-        .output()
+    #[cfg(target_os = "windows")]
     {
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                let mut parts = line.split_whitespace();
-                let Some(cpu_s) = parts.next() else { continue };
-                let Some(rss_s) = parts.next() else { continue };
-                let comm_parts: Vec<&str> = parts.collect();
-                if comm_parts.is_empty() {
-                    continue;
-                }
-                let comm = comm_parts.join(" ");
-                let cpu: f32 = cpu_s.parse().unwrap_or(0.0);
-                let rss_kb: f32 = rss_s.parse().unwrap_or(0.0);
-                let group = normalize_process_group(&comm);
-                let entry = grouped.entry(group).or_insert((0.0, 0.0));
-                entry.0 += cpu;
-                entry.1 += rss_kb / 1024.0;
+        use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+        unsafe {
+            let mut sps: SYSTEM_POWER_STATUS = std::mem::zeroed();
+            if GetSystemPowerStatus(&mut sps).is_ok()
+                && sps.BatteryFlag != 128
+                && sps.BatteryLifePercent != 255
+            {
+                let status = if sps.BatteryFlag & 8 != 0 {
+                    "Charging"
+                } else if sps.ACLineStatus == 1 {
+                    "Plugged in"
+                } else {
+                    "Discharging"
+                };
+                return Some((sps.BatteryLifePercent.min(100), status.to_string()));
             }
         }
     }
+    None
+}
 
-    let all: Vec<AppUsage> = grouped
-        .into_iter()
-        .map(|(name, (cpu_percent, ram_mb))| AppUsage {
-            name,
-            cpu_percent,
-            ram_mb,
-        })
-        .collect();
+/// Returns `(lowercase_exe_stem, pid)` for all running processes on Windows via Toolhelp32.
+#[cfg(target_os = "windows")]
+pub fn list_windows_processes() -> Vec<(String, u32)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
 
-    let mut top_cpu = all.clone();
-    top_cpu.sort_by(|a, b| {
-        b.cpu_percent
-            .partial_cmp(&a.cpu_percent)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    top_cpu.truncate(4);
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
+        };
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                let stem = exe
+                    .strip_suffix(".exe")
+                    .or_else(|| exe.strip_suffix(".EXE"))
+                    .unwrap_or(&exe)
+                    .to_ascii_lowercase();
+                if !stem.is_empty() {
+                    out.push((stem, entry.th32ProcessID));
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    out
+}
 
-    let mut top_ram = all;
-    top_ram.sort_by(|a, b| {
-        b.ram_mb
-            .partial_cmp(&a.ram_mb)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    top_ram.truncate(4);
+/// Groups live process CPU & RAM totals by application.
+fn read_grouped_top_apps() -> (Vec<AppUsage>, Vec<AppUsage>) {
+    #[allow(unused_mut)]
+    let mut grouped: HashMap<String, (f32, f32)> = HashMap::new();
 
-    (top_cpu, top_ram)
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        };
+
+        for (stem, pid) in list_windows_processes() {
+            if pid <= 4
+                || matches!(
+                    stem.as_str(),
+                    "system" | "registry" | "idle" | "memory compression" | "secure system"
+                )
+            {
+                continue;
+            }
+            unsafe {
+                let handle = OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                    false,
+                    pid,
+                )
+                .or_else(|_| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid));
+                let Ok(h) = handle else { continue };
+                let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+                counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                if GetProcessMemoryInfo(h, &mut counters, counters.cb).is_ok() {
+                    let ram_mb = counters.WorkingSetSize as f32 / (1024.0 * 1024.0);
+                    if ram_mb >= 1.0 {
+                        let group = normalize_process_group(&stem);
+                        let entry = grouped.entry(group).or_insert((0.0, 0.0));
+                        entry.1 += ram_mb;
+                    }
+                }
+                let _ = CloseHandle(h);
+            }
+        }
+        // CPU per-process deltas are not sampled on Windows; keep top_cpu empty so spoken
+        // summaries never claim idle CPU usage (`FR-13` truthful reporting).
+        let mut top_ram: Vec<AppUsage> = grouped
+            .into_iter()
+            .map(|(name, (_, ram_mb))| AppUsage {
+                name,
+                cpu_percent: 0.0,
+                ram_mb,
+            })
+            .collect();
+        top_ram.sort_by(|a, b| {
+            b.ram_mb
+                .partial_cmp(&a.ram_mb)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        top_ram.truncate(4);
+        return (Vec::new(), top_ram);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(out) = Command::new("ps")
+            .args(["-eo", "pcpu=,rss=,comm="])
+            .output()
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                for line in stdout.lines() {
+                    let mut parts = line.split_whitespace();
+                    let Some(cpu_s) = parts.next() else { continue };
+                    let Some(rss_s) = parts.next() else { continue };
+                    let comm_parts: Vec<&str> = parts.collect();
+                    if comm_parts.is_empty() {
+                        continue;
+                    }
+                    let comm = comm_parts.join(" ");
+                    let cpu: f32 = cpu_s.parse().unwrap_or(0.0);
+                    let rss_kb: f32 = rss_s.parse().unwrap_or(0.0);
+                    let group = normalize_process_group(&comm);
+                    let entry = grouped.entry(group).or_insert((0.0, 0.0));
+                    entry.0 += cpu;
+                    entry.1 += rss_kb / 1024.0;
+                }
+            }
+        }
+
+        let all: Vec<AppUsage> = grouped
+            .into_iter()
+            .map(|(name, (cpu_percent, ram_mb))| AppUsage {
+                name,
+                cpu_percent,
+                ram_mb,
+            })
+            .collect();
+
+        let mut top_cpu = all.clone();
+        top_cpu.sort_by(|a, b| {
+            b.cpu_percent
+                .partial_cmp(&a.cpu_percent)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        top_cpu.truncate(4);
+
+        let mut top_ram = all;
+        top_ram.sort_by(|a, b| {
+            b.ram_mb
+                .partial_cmp(&a.ram_mb)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        top_ram.truncate(4);
+
+        (top_cpu, top_ram)
+    }
 }
 
 fn format_ram_human(mb: f32) -> String {
@@ -332,7 +493,7 @@ impl SystemEyesReport {
                 "Right now the heaviest apps on your laptop are {}.",
                 top_cpu_parts.join(", ")
             ));
-        } else if !self.top_ram.is_empty() {
+        } else if !self.top_ram.is_empty() && cfg!(target_os = "linux") {
             let top_ram_parts: Vec<String> = self
                 .top_ram
                 .iter()
@@ -341,6 +502,17 @@ impl SystemEyesReport {
                 .collect();
             sentences.push(format!(
                 "CPU is mostly idle, and the biggest memory users are {}.",
+                top_ram_parts.join(", ")
+            ));
+        } else if !self.top_ram.is_empty() {
+            let top_ram_parts: Vec<String> = self
+                .top_ram
+                .iter()
+                .take(3)
+                .map(|a| format!("{} using {}", a.name, format_ram_human(a.ram_mb)))
+                .collect();
+            sentences.push(format!(
+                "The biggest memory users right now are {}.",
                 top_ram_parts.join(", ")
             ));
         }
@@ -367,12 +539,19 @@ impl SystemEyesReport {
 
     /// Compact 1-line summary injected into the AI system prompt on every turn.
     pub fn format_compact_for_prompt(&self) -> String {
-        let top_list: Vec<String> = self
-            .top_cpu
-            .iter()
-            .take(3)
-            .map(|a| format!("{} ({:.0}% CPU, {})", a.name, a.cpu_percent, format_ram_short(a.ram_mb)))
-            .collect();
+        let top_list: Vec<String> = if self.top_cpu.is_empty() {
+            self.top_ram
+                .iter()
+                .take(3)
+                .map(|a| format!("{} ({})", a.name, format_ram_short(a.ram_mb)))
+                .collect()
+        } else {
+            self.top_cpu
+                .iter()
+                .take(3)
+                .map(|a| format!("{} ({:.0}% CPU, {})", a.name, a.cpu_percent, format_ram_short(a.ram_mb)))
+                .collect()
+        };
         let temp = self
             .cpu_temp_c
             .map(|c| format!(", CPU temp {:.0}C", c))
@@ -413,7 +592,7 @@ mod tests {
         let report = inspect_system_eyes();
         let spoken = report.format_spoken_summary("usage");
         assert!(!spoken.is_empty());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             assert!(report.mem_total_gb > 0.5);
             assert!(!report.top_ram.is_empty());

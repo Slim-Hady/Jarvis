@@ -70,3 +70,21 @@ under `docs/modules/<module-name>/decisions.md`.
   `grilling` before designing, write `implementation.md` and `decisions.md`
   before coding, and keep left-to-right **C4-PlantUML** diagrams synced via
   `.agents/skills/architecture-diagrams/SKILL.md`.
+
+## ADR-007: Cross-Platform Windows 10/11 Parity & Production Packaging
+- **Decision:** Treat Windows 10 (22H2+) and Windows 11 (x64) and Linux (`.deb`
+  + `.AppImage`) as first-class production targets:
+  - Native WASAPI capture/playback, Core Audio volume, `SendInput` media keys,
+    Credential Manager (`CredReadW`/`CredWriteW`/`CredDeleteW`), and Registry
+    `Run` key autostart on Windows; PipeWire/PulseAudio/ALSA tools, Secret
+    Service (`secret-tool`), `pactl` and `playerctl` on Linux.
+  - No console-window flashes (`CREATE_NO_WINDOW`) from helper processes in
+    release Windows builds; no `cmd /c start` URL interpolation (use
+    `ShellExecuteW` with an `http(s)` allowlist).
+  - Release builds run only on GitHub Actions from `v*` tags into draft
+    GitHub Releases with signed updater artifacts and stable system-named
+    files (`scripts/release-names.sh`).
+- **Why:** Shipping installers whose core voice and desktop features are stubbed
+  on one OS is not production-ready. Users agreed to built-in signed updates and
+  a draft release workflow while keeping the repository private until they
+  choose to publish it.

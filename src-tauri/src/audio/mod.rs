@@ -14,6 +14,8 @@ pub mod sherpa_ffi;
 pub mod stt;
 pub mod tts;
 pub mod wake_word;
+#[cfg(target_os = "windows")]
+pub mod win_audio;
 
 use std::collections::HashMap;
 use std::path::Path;

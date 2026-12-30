@@ -102,6 +102,7 @@ pub fn configure_floating_orb_window(app: &AppHandle) {
 /// Applies Linux GTK3 transparent CSS and Wayland `gtk-layer-shell` overlay binding
 /// to a newly created `companion` WebviewWindow before showing it.
 fn configure_companion_instance(companion: &tauri::WebviewWindow, x: i32, y: i32, size: u32) -> bool {
+    #[allow(unused_mut)]
     let mut layer_shell_active = false;
 
     #[cfg(target_os = "linux")]

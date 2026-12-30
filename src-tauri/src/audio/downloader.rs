@@ -8,7 +8,6 @@
 //! 4. Sherpa-ONNX v1.12.23 shared runtime (Apache-2.0, ~18 MB) into `models/kws/runtime/`.
 
 use std::path::Path;
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use tokio::fs;
@@ -25,13 +24,21 @@ const PIPER_RYAN_ONNX_URL: &str =
     "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium/en_US-ryan-medium.onnx";
 const PIPER_RYAN_JSON_URL: &str =
     "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium/en_US-ryan-medium.onnx.json";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const PIPER_LINUX_X64_URL: &str =
     "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const PIPER_WINDOWS_X64_URL: &str =
+    "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
 
 const SHERPA_KWS_ARCHIVE_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const SHERPA_RUNTIME_LINUX_X64_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.23/sherpa-onnx-v1.12.23-linux-x64-shared.tar.bz2";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const SHERPA_RUNTIME_WINDOWS_X64_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.23/sherpa-onnx-v1.12.23-win-x64-shared-no-tts.tar.bz2";
 const SILERO_VAD_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
 const WHISPER_BASE_EN_ARCHIVE_URL: &str =
@@ -94,7 +101,7 @@ where
         .await?;
     }
 
-    // 2. Piper standalone runtime (Linux x86_64)
+    // 2. Piper standalone runtime (Linux x86_64 or Windows x86_64)
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let piper_bin = paths.voices_dir.join("piper").join("piper");
@@ -119,8 +126,49 @@ where
                 message: "Extracting Piper TTS runtime...".to_string(),
             });
 
-            extract_tar_archive(&archive_path, &paths.voices_dir, false)?;
+            extract_archive(&archive_path, &paths.voices_dir)?;
             let _ = fs::remove_file(&archive_path).await;
+            if !piper_bin.is_file() {
+                return Err(format!(
+                    "Piper runtime archive extracted, but {} was not found.",
+                    piper_bin.display()
+                ));
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        let piper_bin = paths.voices_dir.join("piper").join("piper.exe");
+        if !piper_bin.is_file() {
+            let archive_path = paths.voices_dir.join("piper_windows_amd64.zip");
+            download_file_atomic(
+                &client,
+                PIPER_WINDOWS_X64_URL,
+                &archive_path,
+                "piper_runtime",
+                "Downloading Piper TTS runtime for Windows (~22 MB)...",
+                &on_progress,
+            )
+            .await?;
+
+            on_progress(DownloadProgressEvent {
+                asset: "piper_runtime".to_string(),
+                status: "extracting".to_string(),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: 96,
+                message: "Extracting Piper TTS runtime...".to_string(),
+            });
+
+            extract_archive(&archive_path, &paths.voices_dir)?;
+            let _ = fs::remove_file(&archive_path).await;
+            if !piper_bin.is_file() {
+                return Err(format!(
+                    "Piper runtime archive extracted, but {} was not found.",
+                    piper_bin.display()
+                ));
+            }
         }
     }
 
@@ -148,7 +196,7 @@ where
             message: "Extracting Sherpa-ONNX KWS model...".to_string(),
         });
 
-        extract_tar_archive(&archive_path, &paths.kws_dir, true)?;
+        extract_archive(&archive_path, &paths.kws_dir)?;
         let _ = fs::remove_file(&archive_path).await;
     }
 
@@ -183,8 +231,56 @@ where
                 message: "Extracting Sherpa-ONNX runtime libraries...".to_string(),
             });
 
-            extract_tar_archive(&archive_path, &runtime_dir, true)?;
+            extract_archive(&archive_path, &runtime_dir)?;
             let _ = fs::remove_file(&archive_path).await;
+            if find_sherpa_c_api_lib(&paths.kws_dir).is_none() {
+                return Err(
+                    "Sherpa-ONNX runtime archive extracted, but libsherpa-onnx-c-api.so was not found."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    // 4b. Sherpa-ONNX shared runtime library (Windows x86_64)
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        if find_sherpa_c_api_lib(&paths.kws_dir).is_none() {
+            let runtime_dir = paths.kws_dir.join("runtime");
+            fs::create_dir_all(&runtime_dir)
+                .await
+                .map_err(|e| format!("Failed to create KWS runtime directory: {e}"))?;
+
+            let archive_path = paths
+                .models_dir
+                .join("sherpa-onnx-v1.12.23-win-x64-shared-no-tts.tar.bz2");
+            download_file_atomic(
+                &client,
+                SHERPA_RUNTIME_WINDOWS_X64_URL,
+                &archive_path,
+                "kws_runtime",
+                "Downloading Sherpa-ONNX runtime for Windows...",
+                &on_progress,
+            )
+            .await?;
+
+            on_progress(DownloadProgressEvent {
+                asset: "kws_runtime".to_string(),
+                status: "extracting".to_string(),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: 98,
+                message: "Extracting Sherpa-ONNX runtime DLLs...".to_string(),
+            });
+
+            extract_archive(&archive_path, &runtime_dir)?;
+            let _ = fs::remove_file(&archive_path).await;
+            if find_sherpa_c_api_lib(&paths.kws_dir).is_none() {
+                return Err(
+                    "Sherpa-ONNX runtime archive extracted, but sherpa-onnx-c-api.dll was not found."
+                        .to_string(),
+                );
+            }
         }
     }
 
@@ -228,7 +324,7 @@ where
             message: "Extracting Whisper base.en int8 STT model...".to_string(),
         });
 
-        extract_tar_archive(&archive_path, &stt_dir, true)?;
+        extract_archive(&archive_path, &stt_dir)?;
         let _ = fs::remove_file(&archive_path).await;
         // Remove large fp32 copies so only lightweight ~85 MB int8 files remain on disk.
         let extracted = stt_dir.join("sherpa-onnx-whisper-base.en");
@@ -319,24 +415,64 @@ where
     Ok(())
 }
 
-fn extract_tar_archive(archive: &Path, target_dir: &Path, is_bzip2: bool) -> Result<(), String> {
+fn extract_archive(archive: &Path, target_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(target_dir)
         .map_err(|e| format!("Failed to prepare extraction directory: {e}"))?;
 
-    let flags = if is_bzip2 { "-xjf" } else { "-xzf" };
-    let output = Command::new("tar")
+    let name = archive
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_zip = name.ends_with(".zip");
+    let flags = if is_zip {
+        "-xf"
+    } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") {
+        "-xjf"
+    } else {
+        "-xzf"
+    };
+
+    // On Windows always prefer %SystemRoot%\System32\tar.exe (bsdtar/libarchive), which
+    // handles both .zip and .tar.bz2, rather than Git's GNU tar earlier in PATH.
+    let tar_bin = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .map(|r| r.join("System32").join("tar.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("tar"));
+
+    let output = crate::os_util::command(&tar_bin)
         .arg(flags)
         .arg(archive)
         .arg("-C")
         .arg(target_dir)
         .output()
-        .map_err(|e| format!("Failed to run `tar` to extract archive: {e}"))?;
+        .map_err(|e| format!("Failed to run tar to extract archive: {e}"))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        warn!(target: "jarvis::downloader", error = %stderr, "tar extraction failed");
-        return Err(format!("Failed to extract archive: {}", stderr.trim()));
+    if output.status.success() {
+        return Ok(());
     }
 
-    Ok(())
+    // Windows fallback for .zip via PowerShell Expand-Archive if tar failed.
+    #[cfg(target_os = "windows")]
+    if is_zip {
+        let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            esc(archive),
+            esc(target_dir)
+        );
+        let ps = crate::os_util::command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output();
+        if let Ok(out) = ps {
+            if out.status.success() {
+                return Ok(());
+            }
+        }
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    warn!(target: "jarvis::downloader", error = %stderr, "archive extraction failed");
+    Err(format!("Failed to extract archive: {}", stderr.trim()))
 }

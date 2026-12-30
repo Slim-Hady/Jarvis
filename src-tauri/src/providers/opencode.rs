@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -17,25 +17,34 @@ const OPENCODE_RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Locates the `opencode` executable across `PATH` and standard user install locations.
 pub fn resolve_opencode_bin() -> Option<PathBuf> {
     if let Ok(path_var) = std::env::var("PATH") {
-        let bin_name = if cfg!(target_os = "windows") {
-            "opencode.exe"
+        let bin_names: &[&str] = if cfg!(target_os = "windows") {
+            &["opencode.exe", "opencode.cmd", "opencode"]
         } else {
-            "opencode"
+            &["opencode"]
         };
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(bin_name);
-            if candidate.is_file() {
-                return Some(candidate);
+            for bin_name in bin_names {
+                let candidate = dir.join(bin_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
 
     if let Some(home) = dirs::home_dir() {
         let candidates = if cfg!(target_os = "windows") {
-            vec![
+            let mut list = vec![
                 home.join(".local/bin/opencode.exe"),
+                home.join(".local/bin/opencode.cmd"),
                 home.join(".opencode/bin/opencode.exe"),
-            ]
+                home.join(".bun/bin/opencode.exe"),
+                home.join(".bun/bin/opencode.cmd"),
+            ];
+            if let Some(appdata) = dirs::data_dir() {
+                list.push(appdata.join("npm/opencode.cmd"));
+            }
+            list
         } else {
             vec![
                 home.join(".local/bin/opencode"),
@@ -51,6 +60,13 @@ pub fn resolve_opencode_bin() -> Option<PathBuf> {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(found) = crate::os_util::resolve_windows_command("opencode") {
+            return Some(found);
+        }
+    }
+
     None
 }
 
@@ -61,7 +77,7 @@ fn run_command_with_timeout(
     work_dir: Option<&Path>,
     timeout: Duration,
 ) -> Result<(bool, String, String), String> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = crate::os_util::command(bin);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

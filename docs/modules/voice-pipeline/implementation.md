@@ -25,24 +25,25 @@ pub trait TtsEngine: Send + Sync {
 
 ## 2. Audio Pipeline Flow (`US-01`)
 
-1. **Mic Capture (`capture.rs`):**
-   - Opens default input device via `cpal` (PipeWire/ALSA on Pop!_OS, WASAPI
-     on Windows).
-   - Converts/resamples input to **16 kHz mono `f32` PCM** chunks (~1600
-     samples / 100 ms per chunk) and sends over a bounded channel.
-   - Stops cleanly via an `AtomicBool` stop flag when Wake-Word is turned OFF
-     or the app quits.
-2. **CPU Wake-Word Loop (`wake_word.rs`):**
-   - Loads `models/kws/{encoder,decoder,joiner,tokens.txt}` into RAM.
-   - Scores each 100 ms chunk against the configured `wake_phrase`.
-   - Non-matching chunks are dropped immediately (zero disk writes).
-   - On match, emits `WakeDetected` to `core-fsm`.
-3. **Offline TTS & Interruptible Playback (`tts.rs`):**
-   - Discovers Piper voices under `voices/<voice-id>/` (requires one `.onnx`
-     and one `.onnx.json` file).
-   - Synthesizes `"Hey, Sir, how are you doing?"` (using `user_display_name`)
-     and plays via `rodio::Sink`.
-   - `stop_speaking()` calls `sink.stop()` immediately (< 50 ms halt).
+1. **Mic Capture (`capture.rs` + `win_audio.rs`):**
+   - Linux: spawns `pw-record` / `parec` / `arecord` at 16 kHz mono (`f32` or `i16`) and reads stdout; devices enumerated via `pactl list sources` (`.monitor` loopbacks excluded).
+   - Windows (`#[cfg(target_os = "windows")]`): native WASAPI shared-mode capture via `IMMDeviceEnumerator` / `IAudioClient` / `IAudioCaptureClient` on default endpoint or selected endpoint ID (`win_audio.rs`), devices enumerated by endpoint ID + `PKEY_Device_FriendlyName`. Mix format (`f32` or `i16`) is downmixed and resampled with stateful `LinearResampler` to 16 kHz.
+   - Converts/resamples input to **16 kHz mono `f32` PCM** chunks (1600 samples / 100 ms) after the continuous 80 Hz HPF and sends over a bounded channel (`capacity = 16`, drops oldest on backpressure).
+   - Stops cleanly via an `AtomicBool` stop flag when Wake-Word is turned OFF, mic disconnects, or the app quits.
+2. **CPU Wake-Word Loop (`wake_word.rs`, `openwakeword.rs`):**
+   - Uses OpenWakeWord `hey_jarvis` (`ort` `load-dynamic` against `libonnxruntime`) when phrase is `"HEY JARVIS"` and OWW models exist; otherwise Sherpa-ONNX KWS (`libloading` `libsherpa-onnx-c-api` / `sherpa-onnx-c-api.dll`) for any custom phrase.
+   - Scores each 100 ms chunk in RAM (zero audio written to disk) and emits `FsmEvent::Wake` on match.
+3. **Offline TTS & Interruptible Playback (`tts.rs` + `win_audio.rs`):**
+   - Discovers Piper voices under `voices/<voice-id>/` (requires one `.onnx` and one `.onnx.json` file).
+   - Synthesizes via `piper` / `piper.exe` subprocess (`voices/piper/piper[.exe]` or PATH), passing `--espeak_data` when `espeak-ng-data` sits beside the binary and setting `LD_LIBRARY_PATH` on Linux. `find_piper_binary` checks `voices/piper/piper.exe` on Windows.
+   - Plays `s16le` PCM on Linux via `paplay` / `pw-play` / `aplay` child stdin, or on Windows via a native WASAPI render stream (`win_audio.rs`) resampled to the output mix format. Slices playback into 40 ms chunks; `stop_speaking()` cancels the generation ticket and kills the player child (or sets the WASAPI cancel flag) for `< 50 ms` halt.
+   - Caches common greetings/replies in RAM and streams multi-sentence replies sentence-by-sentence while later sentences synthesize in parallel.
+
+### Windows & AppImage Runtime Locations
+- Sherpa runtime archive extraction target: `models/kws/runtime/`.
+  - Linux: `runtime/sherpa-onnx-v1.12.23-linux-x64-shared/lib/libsherpa-onnx-c-api.so` + sibling `libonnxruntime.so` (`RPATH $ORIGIN`).
+  - Windows: `runtime/sherpa-onnx-v1.12.23-win-x64-shared-no-tts/lib/sherpa-onnx-c-api.dll` + sibling `onnxruntime.dll` (preloaded by full path; DLL directory registered via `AddDllDirectory`).
+- Dynamic loading (`libloading` + `ort` `load-dynamic`) keeps ONNX/Sherpa libraries **out of build-time linkage**, so AppImage never bundles a conflicting `libonnxruntime.so`.
 
 ---
 
@@ -60,13 +61,22 @@ Settings exposes **Download Default Assets** (with progress events) and
 
 ---
 
-## 4. Edge Cases & Linux Prerequisites
+## 4. Edge Cases & Platform Prerequisites
 - **Missing model files:** Return an actionable error (*"Wake-word model not
   downloaded yet — click Download Default Assets in Settings"*) instead of
   panicking or claiming wake-word is active.
-- **No microphone / unplugged mic:** Transition to `Error` with a clear
-  message and auto-disable wake-word cleanly.
-- **Linux dev dependency:** Requires `libasound2-dev` on Pop!_OS / Ubuntu.
+- **No microphone / unplugged mic:** Return a truthful error, auto-disable
+  `wake_word_enabled` in `config.json`, and emit `config:updated` + `Fault`.
+- **Linux runtime helpers:** `pw-record`/`pw-play` (`pipewire-bin`) or
+  `parec`/`paplay`/`pactl` (`pulseaudio-utils`), `tar` (`tar`), and
+  `secret-tool` (`libsecret-tools` for API keys). `.deb` declares
+  `libsecret-tools` and `pulseaudio-utils` in `Depends` and `pipewire-bin` in
+  `Recommends`. Build-time deps on Ubuntu 22.04+: `libwebkit2gtk-4.1-dev
+  libayatana-appindicator3-dev librsvg2-dev patchelf` (audio capture spawns
+  runtime tools, so no `libasound2-dev` build dependency is needed).
+- **Windows prerequisites:** Windows 10 22H2 / 11 x64 with WebView2 Runtime
+  (preinstalled on Win11 and current Win10; NSIS bootstraps if missing).
+  No external audio tools are needed thanks to WASAPI.
 
 ---
 

@@ -4,7 +4,9 @@
 //! Includes editable built-in shortcuts (`Appear`, `Hide`, `Sleep`, `Turn Off`)
 //! as well as arbitrary user-defined shortcuts (Open App, Open URL, Shell Command).
 
-use std::process::{Command, Stdio};
+#[cfg(not(target_os = "windows"))]
+use std::process::Command;
+use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -221,19 +223,9 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
 
             info!(target: "jarvis::shortcuts", bin, args = ?full_args, "launching application shortcut");
 
-            let mut cmd = Command::new(bin);
-            cmd.args(&full_args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            // Always launch desktop apps (especially terminals) in the user's home folder,
-            // never inheriting Jarvis's own binary/dev working directory (`src-tauri/`).
-            if let Some(home) = dirs::home_dir() {
-                cmd.current_dir(home);
-            }
-            cmd.spawn().map_err(|e| {
+            crate::os_util::spawn_app_command(bin, &full_args).map_err(|e| {
                 warn!(target: "jarvis::shortcuts", bin, error = %e, "failed to launch application");
-                format!("Could not open '{bin}': {e}")
+                e
             })?;
 
             Ok(())
@@ -275,21 +267,54 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
 
             #[cfg(target_os = "windows")]
             {
-                let exe = if target.to_ascii_lowercase().ends_with(".exe") {
-                    target.to_string()
-                } else {
-                    format!("{target}.exe")
+                let lower = target.to_ascii_lowercase();
+                let candidates: Vec<String> = match lower.as_str() {
+                    "firefox" => vec!["firefox.exe".to_string()],
+                    "chrome" | "google-chrome" => vec!["chrome.exe".to_string()],
+                    "msedge" | "edge" => vec!["msedge.exe".to_string()],
+                    "code" | "vscode" | "vs code" => {
+                        vec!["Code.exe".to_string(), "code.exe".to_string()]
+                    }
+                    "terminal" | "wt" => {
+                        vec!["WindowsTerminal.exe".to_string(), "wt.exe".to_string()]
+                    }
+                    "discord" => vec!["Discord.exe".to_string()],
+                    "spotify" => vec!["Spotify.exe".to_string()],
+                    "notepad" => vec!["notepad.exe".to_string()],
+                    _ if target.to_ascii_lowercase().ends_with(".exe") => {
+                        vec![target.to_string()]
+                    }
+                    _ => vec![format!("{target}.exe")],
                 };
-                let status = Command::new("taskkill")
-                    .args(["/IM", &exe])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map_err(|e| format!("Failed to close '{exe}': {e}"))?;
-                if !status.success() {
-                    return Err(format!("'{exe}' is not currently open"));
+
+                for exe in &candidates {
+                    // Graceful WM_CLOSE first (never force-kill unsaved work silently).
+                    let status = crate::os_util::command("taskkill")
+                        .args(["/IM", exe.as_str()])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    if matches!(status, Ok(s) if s.success()) {
+                        return Ok(());
+                    }
+
+                    // Distinguish "not running" from "running but refused graceful close".
+                    let filter = format!("IMAGENAME eq {exe}");
+                    if let Ok(out) = crate::os_util::command("tasklist")
+                        .args(["/FI", &filter, "/NH"])
+                        .stdin(Stdio::null())
+                        .output()
+                    {
+                        let listing = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                        if listing.contains(&exe.to_ascii_lowercase()) {
+                            return Err(format!(
+                                "Could not close '{target}' (it may be open or prompting to save)"
+                            ));
+                        }
+                    }
                 }
-                Ok(())
+
+                Err(format!("'{target}' is not currently open"))
             }
 
             #[cfg(target_os = "macos")]
@@ -308,44 +333,8 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
         }
 
         ShortcutAction::OpenUrl { url } => {
-            let trimmed = url.trim();
-            if trimmed.is_empty() {
-                return Err("URL is empty".to_string());
-            }
-            let normalized = if trimmed.contains("://") {
-                trimmed.to_string()
-            } else {
-                format!("https://{trimmed}")
-            };
-
-            info!(target: "jarvis::shortcuts", url = %normalized, "opening URL shortcut");
-
-            #[cfg(target_os = "linux")]
-            let res = Command::new("xdg-open")
-                .arg(&normalized)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-
-            #[cfg(target_os = "windows")]
-            let res = Command::new("cmd")
-                .args(["/C", "start", "", &normalized])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-
-            #[cfg(target_os = "macos")]
-            let res = Command::new("open")
-                .arg(&normalized)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-
-            res.map_err(|e| format!("Could not open URL '{normalized}': {e}"))?;
-            Ok(())
+            info!(target: "jarvis::shortcuts", url = %url.trim(), "opening URL shortcut");
+            crate::os_util::open_url_in_default_browser(url)
         }
 
         ShortcutAction::ShellCommand { command } => {
@@ -357,7 +346,7 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
             info!(target: "jarvis::shortcuts", command = trimmed, "running user shell shortcut");
 
             #[cfg(target_os = "windows")]
-            let res = Command::new("cmd")
+            let res = crate::os_util::command("cmd")
                 .args(["/C", trimmed])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

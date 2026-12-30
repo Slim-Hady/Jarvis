@@ -4,14 +4,22 @@
 //! keyword spotter and discarded immediately after scoring—no audio is persisted
 //! to disk, and the underlying capture stream remains closed unless enabled.
 
+#[cfg(not(target_os = "windows"))]
 use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
+#[cfg(not(target_os = "windows"))]
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver};
+#[cfg(not(target_os = "windows"))]
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+#[cfg(not(target_os = "windows"))]
+use std::thread;
+use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "windows"))]
 use tracing::{debug, info, warn};
 
 /// Discovered OS audio input device (microphone).
@@ -23,6 +31,16 @@ pub struct InputDevice {
 
 /// Lists real audio input devices (excluding loopback `.monitor` sources).
 pub fn list_input_devices() -> Vec<InputDevice> {
+    #[cfg(target_os = "windows")]
+    {
+        return crate::audio::win_audio::list_input_devices_win();
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Vec::new()
+    }
+
     #[cfg(target_os = "linux")]
     {
         let Ok(output) = Command::new("pactl").args(["list", "sources"]).output() else {
@@ -52,11 +70,6 @@ pub fn list_input_devices() -> Vec<InputDevice> {
             }
         }
         devices
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        Vec::new()
     }
 }
 
@@ -147,6 +160,30 @@ impl MicCaptureStream {
         input_device: Option<&str>,
     ) -> Result<(Self, Receiver<Vec<f32>>), String> {
         let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(CHANNEL_CAPACITY);
+
+        #[cfg(target_os = "windows")]
+        {
+            let device = input_device
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let handle = crate::audio::win_audio::start_wasapi_capture(
+                device,
+                Arc::clone(&stop_flag),
+                tx,
+            )?;
+            return Ok((
+                Self {
+                    stop_flag,
+                    child: Arc::new(Mutex::new(None)),
+                    reader_thread: Some(handle.join),
+                },
+                rx,
+            ));
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
         let (mut child, format_kind) = spawn_platform_capture_process(input_device)?;
 
         let stdout = child
@@ -173,6 +210,7 @@ impl MicCaptureStream {
             },
             rx,
         ))
+        }
     }
 
     /// Stops microphone capture and kills the underlying stream handle immediately.
@@ -196,12 +234,14 @@ impl Drop for MicCaptureStream {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 #[derive(Clone, Copy, Debug)]
 enum CaptureSampleFormat {
     F32Le,
     I16Le,
 }
 
+#[cfg(not(target_os = "windows"))]
 fn spawn_platform_capture_process(
     input_device: Option<&str>,
 ) -> Result<(Child, CaptureSampleFormat), String> {
@@ -306,6 +346,7 @@ fn spawn_platform_capture_process(
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_capture_loop<R: Read>(
     mut reader: R,
     format: CaptureSampleFormat,
@@ -411,6 +452,76 @@ impl HighPassFilter {
     }
 }
 
+/// Stateful streaming linear resampler that preserves phase across arbitrary chunk sizes.
+///
+/// Used by WASAPI capture/playback where device mix formats arrive in driver-chosen
+/// packet sizes (typically 48 kHz -> 16 kHz or 22.05 kHz -> 48 kHz).
+pub struct LinearResampler {
+    from_rate: u32,
+    to_rate: u32,
+    step: f64,
+    pos: f64,
+    pending: Vec<f32>,
+}
+
+impl LinearResampler {
+    pub fn new(from_rate: u32, to_rate: u32) -> Self {
+        let to = to_rate.max(1);
+        Self {
+            from_rate,
+            to_rate,
+            step: from_rate as f64 / to as f64,
+            pos: 0.0,
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
+        if input.is_empty() || self.from_rate == 0 || self.to_rate == 0 {
+            return Vec::new();
+        }
+        if self.from_rate == self.to_rate {
+            return input.to_vec();
+        }
+        self.pending.extend_from_slice(input);
+        let mut out = Vec::with_capacity((input.len() as f64 / self.step + 2.0) as usize);
+        while self.pos + 1.0 < self.pending.len() as f64 {
+            let i = self.pos.floor() as usize;
+            let frac = (self.pos - i as f64) as f32;
+            out.push(self.pending[i] * (1.0 - frac) + self.pending[i + 1] * frac);
+            self.pos += self.step;
+        }
+        // Keep at least one anchor sample at index 0 so phase interpolation stays continuous.
+        let consumed = (self.pos.floor() as usize).min(self.pending.len().saturating_sub(1));
+        if consumed > 0 {
+            self.pending.drain(..consumed);
+            self.pos -= consumed as f64;
+        }
+        out
+    }
+
+    /// Emits any trailing fractional-step samples at end of stream and resets state.
+    pub fn flush(&mut self) -> Vec<f32> {
+        if self.pending.is_empty() || self.from_rate == self.to_rate {
+            self.pending.clear();
+            self.pos = 0.0;
+            return Vec::new();
+        }
+        let last = self.pending.len() - 1;
+        let mut out = Vec::new();
+        while self.pos <= last as f64 {
+            let i = (self.pos.floor() as usize).min(last);
+            let next = (i + 1).min(last);
+            let frac = (self.pos - i as f64) as f32;
+            out.push(self.pending[i] * (1.0 - frac) + self.pending[next] * frac);
+            self.pos += self.step;
+        }
+        self.pending.clear();
+        self.pos = 0.0;
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,5 +569,22 @@ mod tests {
         assert_eq!(emitted.len(), 2);
         assert_eq!(emitted[0].len(), CHUNK_SAMPLES);
         assert_eq!(emitted[1].len(), CHUNK_SAMPLES);
+    }
+
+    #[test]
+    fn streaming_resampler_preserves_dc_and_length_across_irregular_chunks() {
+        let mut rs = LinearResampler::new(48_000, 16_000);
+        let mut total_out = 0usize;
+        let total_in = 791usize * 137;
+        for _ in 0..137 {
+            let out = rs.process(&vec![0.5_f32; 791]);
+            total_out += out.len();
+            for v in &out {
+                assert!((v - 0.5).abs() < 1e-4, "DC signal distorted by chunk boundary: {v}");
+            }
+        }
+        total_out += rs.flush().len();
+        let expected = (total_in as f64 * 16_000.0 / 48_000.0).round() as usize;
+        assert!((total_out as isize - expected as isize).abs() <= 2);
     }
 }

@@ -1,0 +1,314 @@
+//! Cross-platform OS helpers for process spawning and external URL handling.
+//!
+//! Security & production invariants:
+//! - On Windows, helper console subprocesses are spawned with `CREATE_NO_WINDOW`
+//!   (`0x08000000`) so background API/keyring/archive calls never flash a terminal.
+//! - External URLs are restricted to `http://` and `https://` and opened via
+//!   `ShellExecuteW` on Windows (never `cmd /c start`, where unquoted `&` or `^`
+//!   inside a model- or user-supplied URL would execute shell commands).
+
+use std::ffi::OsStr;
+use std::process::{Command, Stdio};
+
+/// Creates a `Command` pre-configured for clean background execution.
+pub fn command<S: AsRef<OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    configure_command(&mut cmd);
+    cmd
+}
+
+/// Applies platform process-creation flags (no-op outside Windows).
+pub fn configure_command(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Normalizes user/model-supplied URLs to a safe `http://` or `https://` string.
+///
+/// - Bare hosts like `example.com` become `https://example.com`.
+/// - Local dev hosts like `localhost:11434` become `http://localhost:11434`.
+/// - Any explicit non-HTTP scheme (`file:`, `javascript:`, `data:`, `vbscript:`,
+///   `about:`), UNC path, leading flag (`-`), or control character is rejected.
+pub fn normalize_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL is empty".to_string());
+    }
+    if trimmed.starts_with('-')
+        || trimmed.starts_with("\\\\")
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err("URL contains disallowed characters or flags".to_string());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let normalized = if lower.starts_with("http://") || lower.starts_with("https://") {
+        trimmed.to_string()
+    } else if lower.starts_with("localhost:") || lower.starts_with("127.0.0.1:") {
+        format!("http://{trimmed}")
+    } else {
+        // Detect any explicit scheme (`scheme:` before the first `/` or `?`).
+        let head_end = trimmed
+            .find(|c| c == '/' || c == '?' || c == '#')
+            .unwrap_or(trimmed.len());
+        let head = &trimmed[..head_end];
+        if head.contains(':') {
+            return Err("Only http:// and https:// URLs are supported".to_string());
+        }
+        format!("https://{trimmed}")
+    };
+
+    let after_scheme = normalized
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .ok_or_else(|| "Malformed URL".to_string())?;
+    let host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("URL host is empty or invalid".to_string());
+    }
+
+    Ok(normalized)
+}
+
+/// Opens a file, URI scheme, or App Paths target via Windows ShellExecuteW.
+#[cfg(target_os = "windows")]
+pub fn shell_open_file_or_uri(target: &str, parameters: Option<&str>) -> Result<(), String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let file_w = wide(target);
+    let params_w = parameters.map(wide);
+    let params_ptr = params_w
+        .as_ref()
+        .map(|v| PCWSTR(v.as_ptr()))
+        .unwrap_or_else(PCWSTR::null);
+
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(file_w.as_ptr()),
+            params_ptr,
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result.0 as isize) <= 32 {
+        return Err(format!(
+            "ShellExecuteW could not open '{target}' (code {})",
+            result.0 as isize
+        ));
+    }
+    Ok(())
+}
+
+/// Opens a validated `http(s)` URL in the system default browser without a shell.
+pub fn open_url_in_default_browser(raw: &str) -> Result<(), String> {
+    let normalized = normalize_http_url(raw)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        shell_open_file_or_uri(&normalized, None)
+            .map_err(|e| format!("Could not open URL '{normalized}': {e}"))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        command(opener)
+            .arg(&normalized)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not open URL '{normalized}': {e}"))?;
+        Ok(())
+    }
+}
+
+/// Launches an application command with arguments, verifying truthful failure (`FR-13`).
+pub fn spawn_app_command(bin: &str, full_args: &[String]) -> Result<(), String> {
+    let trimmed = bin.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err("Application command is empty or invalid".to_string());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = Command::new(trimmed);
+        cmd.args(full_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(home) = dirs::home_dir() {
+            cmd.current_dir(home);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Could not open '{trimmed}': {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Shell URI namespaces (e.g. `ms-settings:`) go straight to ShellExecuteW.
+        if trimmed.contains(':') {
+            return shell_open_file_or_uri(trimmed, None)
+                .map_err(|e| format!("Could not open '{trimmed}': {e}"));
+        }
+
+        let home = dirs::home_dir();
+        // 1. Direct CreateProcess (GUI apps never flash a console).
+        let mut direct = Command::new(trimmed);
+        direct
+            .args(full_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(h) = &home {
+            direct.current_dir(h);
+        }
+        if direct.spawn().is_ok() {
+            return Ok(());
+        }
+
+        // 2. Resolve `.cmd` / `.bat` / PATH shims via `where.exe` (hidden console).
+        if let Some(resolved) = resolve_windows_command(trimmed) {
+            let is_script = resolved
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+                .unwrap_or(false);
+            if is_script {
+                let mut c = command("cmd.exe");
+                c.arg("/C").arg(&resolved).args(full_args);
+                if let Some(h) = &home {
+                    c.current_dir(h);
+                }
+                if c.spawn().is_ok() {
+                    return Ok(());
+                }
+            } else {
+                let mut c = Command::new(&resolved);
+                c.args(full_args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                if let Some(h) = &home {
+                    c.current_dir(h);
+                }
+                if c.spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+
+        // 3. Windows App Paths registry lookup (`chrome.exe`, `msedge.exe`, etc.).
+        let exe_candidate = if trimmed.to_ascii_lowercase().ends_with(".exe") {
+            trimmed.to_string()
+        } else {
+            format!("{trimmed}.exe")
+        };
+        if shell_open_file_or_uri(&exe_candidate, None).is_ok()
+            || shell_open_file_or_uri(trimmed, None).is_ok()
+        {
+            return Ok(());
+        }
+
+        Err(format!(
+            "Could not open '{trimmed}': application not found on this PC"
+        ))
+    }
+}
+
+/// Registers a DLL search directory on Windows so sibling DLL dependencies resolve.
+/// No-op on other platforms. The registration stays alive for the process lifetime.
+pub fn add_dll_search_dir(dir: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::System::LibraryLoader::AddDllDirectory;
+
+        let wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = AddDllDirectory(PCWSTR(wide.as_ptr()));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = dir;
+}
+
+/// Resolves an executable or `.cmd` / `.bat` shim on Windows `PATH` via `where.exe`.
+#[cfg(target_os = "windows")]
+pub fn resolve_windows_command(bin: &str) -> Option<std::path::PathBuf> {
+    if bin.contains('\\') || bin.contains('/') {
+        let p = std::path::PathBuf::from(bin);
+        return p.is_file().then_some(p);
+    }
+    let out = command("where.exe")
+        .arg(bin)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let path = std::path::PathBuf::from(first);
+    path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_url_adds_https_for_bare_domains() {
+        assert_eq!(
+            normalize_http_url("youtube.com").unwrap(),
+            "https://youtube.com"
+        );
+        assert_eq!(
+            normalize_http_url("https://example.com/?a=1&b=2").unwrap(),
+            "https://example.com/?a=1&b=2"
+        );
+        assert_eq!(
+            normalize_http_url("localhost:11434/v1").unwrap(),
+            "http://localhost:11434/v1"
+        );
+    }
+
+    #[test]
+    fn normalize_url_rejects_dangerous_schemes_and_flags() {
+        for bad in [
+            "file:///C:/Windows/System32/cmd.exe",
+            "javascript:alert(1)",
+            "data:text/html,hello",
+            "mailto:evil@example.com",
+            "about:config",
+            "-some-flag://evil",
+            "https://good.com\r\n& calc",
+            "\\\\server\\share",
+        ] {
+            assert!(normalize_http_url(bad).is_err(), "must reject {bad}");
+        }
+    }
+
+    #[test]
+    fn normalize_url_rejects_shell_metachar_scheme_breakout() {
+        // Bare strings with a colon in host position (except localhost/IP ports) are not schemes.
+        assert!(normalize_http_url("cmd: /c calc").is_err());
+        assert!(normalize_http_url("not a url").is_err());
+    }
+}

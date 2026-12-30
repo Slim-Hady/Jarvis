@@ -5,9 +5,11 @@
 //! through a thread-safe handle that halts audio immediately on cancellation.
 
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
+#[cfg(target_os = "linux")]
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -183,9 +185,10 @@ impl PiperTtsEngine {
 
         if let Some(voices_root) = voice_parent {
             for candidate in [
-                voices_root.join("piper"),
-                voices_root.join("piper.exe"),
+                voices_root.join("piper/piper.exe"),
                 voices_root.join("piper/piper"),
+                voices_root.join("piper.exe"),
+                voices_root.join("piper"),
             ] {
                 if candidate.is_file() {
                     return Some(candidate);
@@ -194,7 +197,12 @@ impl PiperTtsEngine {
         }
 
         for bin in ["piper", "piper-tts"] {
-            if Command::new(bin).arg("--version").output().is_ok() {
+            if crate::os_util::command(bin)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+            {
                 return Some(PathBuf::from(bin));
             }
         }
@@ -219,7 +227,7 @@ impl TtsEngine for PiperTtsEngine {
 
         let config_path = prepare_piper_config(&self.voice.config_path)?;
 
-        let mut cmd = Command::new(&piper_bin);
+        let mut cmd = crate::os_util::command(&piper_bin);
         cmd.args([
             "--model",
             &self.voice.onnx_path,
@@ -236,6 +244,7 @@ impl TtsEngine for PiperTtsEngine {
         // Ensure bundled shared libraries (libespeak-ng, libonnxruntime) resolve cleanly.
         if let Some(piper_dir) = piper_bin.parent() {
             if piper_dir.is_dir() {
+                #[cfg(target_os = "linux")]
                 cmd.env("LD_LIBRARY_PATH", piper_dir);
                 let espeak_data = piper_dir.join("espeak-ng-data");
                 if espeak_data.is_dir() {
@@ -314,12 +323,127 @@ pub fn split_sentences_for_streaming(text: &str) -> Vec<String> {
     chunks
 }
 
+/// Control handle stored in `PlaybackHandle` so `stop()` can halt playback from any thread.
+enum ActiveSinkControl {
+    #[cfg(target_os = "linux")]
+    Process(Child),
+    #[cfg(target_os = "windows")]
+    Wasapi(Arc<AtomicBool>),
+}
+
+impl ActiveSinkControl {
+    fn kill(&mut self) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Process(proc) => {
+                let _ = proc.kill();
+                let _ = proc.wait();
+            }
+            #[cfg(target_os = "windows")]
+            Self::Wasapi(flag) => {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Local per-utterance writer that feeds the active platform audio sink.
+enum PlatformPlayer {
+    #[cfg(target_os = "linux")]
+    Process {
+        stdin: std::process::ChildStdin,
+        expects_i16: bool,
+        byte_buf: Vec<u8>,
+    },
+    #[cfg(target_os = "windows")]
+    Wasapi(crate::audio::win_audio::WasapiOutputHandle),
+}
+
+impl PlatformPlayer {
+    fn open(sample_rate: u32) -> Result<(Self, ActiveSinkControl), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let handle = crate::audio::win_audio::start_wasapi_playback(sample_rate)?;
+            let cancel = handle.cancel_flag();
+            return Ok((Self::Wasapi(handle), ActiveSinkControl::Wasapi(cancel)));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let (mut child, expects_i16) = spawn_platform_player(sample_rate)?;
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| "Failed to open audio player stdin pipe".to_string())?;
+            let slice_len = ((sample_rate as usize) / 25).max(256);
+            Ok((
+                Self::Process {
+                    stdin,
+                    expects_i16,
+                    byte_buf: Vec::with_capacity(slice_len * 4),
+                },
+                ActiveSinkControl::Process(child),
+            ))
+        }
+    }
+
+    fn write_samples(&mut self, chunk: &[f32]) -> io::Result<()> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Process {
+                stdin,
+                expects_i16,
+                byte_buf,
+            } => {
+                byte_buf.clear();
+                if *expects_i16 {
+                    for &s in chunk {
+                        let clamped = s.clamp(-1.0, 1.0);
+                        let pcm = (clamped * 32767.0) as i16;
+                        byte_buf.extend_from_slice(&pcm.to_le_bytes());
+                    }
+                } else {
+                    for &s in chunk {
+                        byte_buf.extend_from_slice(&s.to_le_bytes());
+                    }
+                }
+                stdin.write_all(byte_buf)
+            }
+            #[cfg(target_os = "windows")]
+            Self::Wasapi(handle) => handle
+                .write_samples(chunk)
+                .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e)),
+        }
+    }
+
+    /// Gracefully closes input and waits for queued audio to finish draining.
+    fn finish(self, active_sink: &Arc<Mutex<Option<ActiveSinkControl>>>) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Process { stdin, .. } => {
+                drop(stdin);
+                let control = active_sink.lock().ok().and_then(|mut g| g.take());
+                if let Some(ActiveSinkControl::Process(mut child)) = control {
+                    let _ = child.wait();
+                }
+            }
+            #[cfg(target_os = "windows")]
+            Self::Wasapi(handle) => {
+                if let Ok(mut g) = active_sink.lock() {
+                    g.take();
+                }
+                handle.finish();
+            }
+        }
+    }
+}
+
 /// Thread-safe, immediately cancellable audio playback handle.
 #[derive(Clone, Default)]
 pub struct PlaybackHandle {
     generation: Arc<AtomicU64>,
     cancelled: Arc<AtomicBool>,
-    active_child: Arc<Mutex<Option<Child>>>,
+    active_sink: Arc<Mutex<Option<ActiveSinkControl>>>,
     last_played_at: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -333,13 +457,45 @@ impl PlaybackHandle {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.cancelled.store(true, Ordering::SeqCst);
 
-        if let Ok(mut guard) = self.active_child.lock() {
-            if let Some(mut proc) = guard.take() {
-                let _ = proc.kill();
-                let _ = proc.wait();
+        if let Ok(mut guard) = self.active_sink.lock() {
+            if let Some(mut sink) = guard.take() {
+                sink.kill();
                 info!(target: "jarvis::tts", "halted active speech playback immediately");
             }
         }
+    }
+
+    fn register_sink(&self, control: ActiveSinkControl) -> Result<(), String> {
+        let mut guard = self
+            .active_sink
+            .lock()
+            .map_err(|_| "PlaybackHandle lock poisoned".to_string())?;
+        if let Some(mut previous) = guard.replace(control) {
+            previous.kill();
+        }
+        Ok(())
+    }
+
+    /// Bluetooth headsets suspend or hardware-mute on pure zeros; inject tiny comfort dither.
+    fn comfort_dither(&self, sample_rate: u32) -> Vec<f32> {
+        let sink_was_idle = self
+            .last_played_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|t| t.elapsed() > Duration::from_secs(2))
+            .unwrap_or(true);
+        let wakeup_ms: usize = if sink_was_idle { 300 } else { 60 };
+        let wakeup_samples = (sample_rate as usize * wakeup_ms) / 1000;
+        let mut out = Vec::with_capacity(wakeup_samples);
+        let mut lfsr: u32 = 0x1357_9BDF;
+        for _ in 0..wakeup_samples {
+            lfsr ^= lfsr << 13;
+            lfsr ^= lfsr >> 17;
+            lfsr ^= lfsr << 5;
+            out.push(((lfsr as f32 / u32::MAX as f32) * 2.0 - 1.0) * 0.0012);
+        }
+        out
     }
 
     /// Plays mono f32 PCM samples synchronously on the caller's thread.
@@ -352,94 +508,46 @@ impl PlaybackHandle {
         let ticket = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.cancelled.store(false, Ordering::SeqCst);
 
-        let (mut child, expects_i16) = spawn_platform_player(sample_rate)?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to open audio player stdin pipe".to_string())?;
+        let (mut player, control) = PlatformPlayer::open(sample_rate)?;
+        self.register_sink(control)?;
 
-        {
-            let mut guard = self
-                .active_child
-                .lock()
-                .map_err(|_| "PlaybackHandle lock poisoned".to_string())?;
-            if let Some(mut previous) = guard.replace(child) {
-                let _ = previous.kill();
-                let _ = previous.wait();
-            }
-        }
-
-        // Bluetooth headsets (e.g. A2DP bluez5 sinks) suspend or hardware-mute their
-        // internal amplifier on pure digital zeros, clipping the first syllable ("H" in "Hey").
-        // Prepend ultra-quiet non-zero comfort dither (~-58 dB, inaudible) so PipeWire and
-        // the headset DAC wake up completely BEFORE speech begins.
-        let sink_was_idle = self
-            .last_played_at
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .map(|t| t.elapsed() > Duration::from_secs(2))
-            .unwrap_or(true);
-        let wakeup_ms: usize = if sink_was_idle { 300 } else { 60 };
-        let wakeup_samples = (sample_rate as usize * wakeup_ms) / 1000;
-
-        let mut full_stream = Vec::with_capacity(wakeup_samples + samples.len());
-        let mut lfsr: u32 = 0x1357_9BDF;
-        for _ in 0..wakeup_samples {
-            lfsr ^= lfsr << 13;
-            lfsr ^= lfsr >> 17;
-            lfsr ^= lfsr << 5;
-            // Normalized [-1.0, 1.0] scaled to ~0.0012 (-58 dB, inaudible wake-up dither).
-            let noise = ((lfsr as f32 / u32::MAX as f32) * 2.0 - 1.0) * 0.0012;
-            full_stream.push(noise);
-        }
-        full_stream.extend_from_slice(samples);
-
-        // Stream in small ~40 ms slices so cancellation takes effect almost instantaneously.
+        let dither = self.comfort_dither(sample_rate);
         let slice_len = ((sample_rate as usize) / 25).max(256);
-        let mut byte_buf = Vec::with_capacity(slice_len * 4);
+        let mut cancelled_midway = false;
 
-        for chunk in full_stream.chunks(slice_len) {
+        for chunk in dither.chunks(slice_len) {
             if self.is_cancelled(ticket) {
-                self.kill_active_child();
-                return Ok(true);
+                cancelled_midway = true;
+                break;
             }
-
-            byte_buf.clear();
-            if expects_i16 {
-                for &s in chunk {
-                    let clamped = s.clamp(-1.0, 1.0);
-                    let pcm = (clamped * 32767.0) as i16;
-                    byte_buf.extend_from_slice(&pcm.to_le_bytes());
-                }
-            } else {
-                for &s in chunk {
-                    byte_buf.extend_from_slice(&s.to_le_bytes());
-                }
-            }
-
-            if stdin.write_all(&byte_buf).is_err() {
-                if self.is_cancelled(ticket) {
-                    return Ok(true);
-                }
+            if player.write_samples(chunk).is_err() {
+                cancelled_midway = self.is_cancelled(ticket);
                 break;
             }
         }
-        drop(stdin);
-
-        // Wait for the playback sink to drain unless cancelled.
-        let child_to_wait = match self.active_child.lock() {
-            Ok(mut guard) => guard.take(),
-            Err(_) => None,
-        };
-        if let Some(mut proc) = child_to_wait {
-            let _ = proc.wait();
+        if !cancelled_midway {
+            for chunk in samples.chunks(slice_len) {
+                if self.is_cancelled(ticket) {
+                    cancelled_midway = true;
+                    break;
+                }
+                if player.write_samples(chunk).is_err() {
+                    cancelled_midway = self.is_cancelled(ticket);
+                    break;
+                }
+            }
         }
 
+        if cancelled_midway || self.is_cancelled(ticket) {
+            self.kill_active_sink();
+            player.finish(&self.active_sink);
+            return Ok(true);
+        }
+
+        player.finish(&self.active_sink);
         if let Ok(mut guard) = self.last_played_at.lock() {
             *guard = Some(Instant::now());
         }
-
         Ok(self.is_cancelled(ticket))
     }
 
@@ -464,110 +572,60 @@ impl PlaybackHandle {
         let ticket = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.cancelled.store(false, Ordering::SeqCst);
 
-        let (mut child, expects_i16) = spawn_platform_player(sample_rate)?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to open audio player stdin pipe".to_string())?;
-
-        {
-            let mut guard = self
-                .active_child
-                .lock()
-                .map_err(|_| "PlaybackHandle lock poisoned".to_string())?;
-            if let Some(mut previous) = guard.replace(child) {
-                let _ = previous.kill();
-                let _ = previous.wait();
-            }
-        }
+        let (mut player, control) = PlatformPlayer::open(sample_rate)?;
+        self.register_sink(control)?;
 
         on_start();
 
-        let sink_was_idle = self
-            .last_played_at
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .map(|t| t.elapsed() > Duration::from_secs(2))
-            .unwrap_or(true);
-        let wakeup_ms: usize = if sink_was_idle { 300 } else { 60 };
-        let wakeup_samples = (sample_rate as usize * wakeup_ms) / 1000;
-
+        let dither = self.comfort_dither(sample_rate);
         let slice_len = ((sample_rate as usize) / 25).max(256);
-        let mut byte_buf = Vec::with_capacity(slice_len * 4);
+        let active_sink = Arc::clone(&self.active_sink);
+        let mut aborted = false;
 
-        let mut write_pcm = |pcm_samples: &[f32]| -> Result<bool, String> {
+        let mut write_pcm = |pcm_samples: &[f32]| -> bool {
             for chunk in pcm_samples.chunks(slice_len) {
                 if self.is_cancelled(ticket) {
-                    self.kill_active_child();
-                    return Ok(true);
+                    return true;
                 }
-                byte_buf.clear();
-                if expects_i16 {
-                    for &s in chunk {
-                        let clamped = s.clamp(-1.0, 1.0);
-                        let pcm = (clamped * 32767.0) as i16;
-                        byte_buf.extend_from_slice(&pcm.to_le_bytes());
-                    }
-                } else {
-                    for &s in chunk {
-                        byte_buf.extend_from_slice(&s.to_le_bytes());
-                    }
-                }
-                if stdin.write_all(&byte_buf).is_err() {
-                    if self.is_cancelled(ticket) {
-                        return Ok(true);
-                    }
-                    return Ok(false);
+                if player.write_samples(chunk).is_err() {
+                    return true;
                 }
             }
-            Ok(false)
+            false
         };
 
-        // Wake up Bluetooth DAC cleanly before sentence #1.
-        let mut dither = Vec::with_capacity(wakeup_samples);
-        let mut lfsr: u32 = 0x1357_9BDF;
-        for _ in 0..wakeup_samples {
-            lfsr ^= lfsr << 13;
-            lfsr ^= lfsr >> 17;
-            lfsr ^= lfsr << 5;
-            dither.push(((lfsr as f32 / u32::MAX as f32) * 2.0 - 1.0) * 0.0012);
-        }
-        if write_pcm(&dither)? {
-            return Ok(true);
-        }
-        if write_pcm(&first_samples)? {
-            return Ok(true);
+        if write_pcm(&dither) || write_pcm(&first_samples) {
+            aborted = true;
         }
 
-        // Stream remaining sentences as soon as Piper produces each one.
-        for next_item in rx {
-            if self.is_cancelled(ticket) {
-                self.kill_active_child();
-                return Ok(true);
-            }
-            match next_item {
-                Ok((seg_samples, _)) => {
-                    if !seg_samples.is_empty() && write_pcm(&seg_samples)? {
-                        return Ok(true);
-                    }
-                }
-                Err(err) => {
-                    warn!(target: "jarvis::tts", error = %err, "sentence synthesis error during stream");
+        if !aborted {
+            for next_item in rx {
+                if self.is_cancelled(ticket) {
+                    aborted = true;
                     break;
                 }
+                match next_item {
+                    Ok((seg_samples, _)) => {
+                        if !seg_samples.is_empty() && write_pcm(&seg_samples) {
+                            aborted = true;
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        warn!(target: "jarvis::tts", error = %err, "sentence synthesis error during stream");
+                        break;
+                    }
+                }
             }
         }
-        drop(stdin);
 
-        let child_to_wait = match self.active_child.lock() {
-            Ok(mut guard) => guard.take(),
-            Err(_) => None,
-        };
-        if let Some(mut proc) = child_to_wait {
-            let _ = proc.wait();
+        if aborted || self.is_cancelled(ticket) {
+            self.kill_active_sink();
+            player.finish(&active_sink);
+            return Ok(true);
         }
 
+        player.finish(&active_sink);
         if let Ok(mut guard) = self.last_played_at.lock() {
             *guard = Some(Instant::now());
         }
@@ -579,18 +637,17 @@ impl PlaybackHandle {
         self.cancelled.load(Ordering::SeqCst) || self.generation.load(Ordering::SeqCst) != ticket
     }
 
-    fn kill_active_child(&self) {
-        if let Ok(mut guard) = self.active_child.lock() {
-            if let Some(mut proc) = guard.take() {
-                let _ = proc.kill();
-                let _ = proc.wait();
+    fn kill_active_sink(&self) {
+        if let Ok(mut guard) = self.active_sink.lock() {
+            if let Some(mut sink) = guard.take() {
+                sink.kill();
             }
         }
     }
 }
 
+#[cfg(target_os = "linux")]
 fn spawn_platform_player(sample_rate: u32) -> Result<(Child, bool), String> {
-    #[cfg(target_os = "linux")]
     {
         let rate_str = sample_rate.to_string();
         let rate_arg = format!("--rate={rate_str}");
@@ -630,7 +687,7 @@ fn spawn_platform_player(sample_rate: u32) -> Result<(Child, bool), String> {
         ];
 
         for (bin, args, expects_i16) in candidates {
-            match Command::new(bin)
+            match crate::os_util::command(bin)
                 .args(args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -650,12 +707,6 @@ fn spawn_platform_player(sample_rate: u32) -> Result<(Child, bool), String> {
         }
 
         Err("No audio playback backend found (expected `pw-play`, `paplay`, or `aplay`).".to_string())
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = sample_rate;
-        Err("Native audio playback on this OS requires enabling the platform audio backend.".to_string())
     }
 }
 

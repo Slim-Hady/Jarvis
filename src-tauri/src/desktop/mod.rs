@@ -7,10 +7,14 @@
 pub mod fast_intent;
 pub mod system_eyes;
 
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(not(target_os = "windows"))]
 use std::process::{Command, Stdio};
 
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(target_os = "linux")]
+use tracing::warn;
 
 use crate::desktop::system_eyes::{inspect_system_eyes, SystemEyesReport};
 
@@ -51,11 +55,13 @@ impl DesktopContext {
 }
 
 /// Known desktop process comm prefixes mapped to clean normalized app names.
+#[cfg(target_os = "linux")]
 const KNOWN_DESKTOP_APPS: &[(&str, &str)] = &[
     ("firefox-bin", "firefox"),
     ("firefox", "firefox"),
     ("google-chrome", "google-chrome"),
     ("chrome", "google-chrome"),
+    ("msedge", "msedge"),
     ("chromium", "chromium"),
     ("brave", "brave"),
     ("vivaldi-bin", "vivaldi"),
@@ -76,7 +82,7 @@ const KNOWN_DESKTOP_APPS: &[(&str, &str)] = &[
     ("thunderbird", "thunderbird"),
 ];
 
-const BROWSER_PRIORITY: &[&str] = &["firefox", "google-chrome", "chromium", "brave", "vivaldi"];
+const BROWSER_PRIORITY: &[&str] = &["firefox", "google-chrome", "msedge", "chromium", "brave", "vivaldi"];
 
 /// Inspects running desktop apps and basic OS metadata in `< 10 ms` (zero screen capture).
 pub fn inspect_desktop_context(hud_visible: bool) -> DesktopContext {
@@ -104,26 +110,41 @@ pub fn inspect_desktop_context(hud_visible: bool) -> DesktopContext {
 }
 
 fn current_local_time_string() -> String {
-    #[cfg(not(target_os = "windows"))]
+    chrono::Local::now()
+        .format("%A, %B %d, %Y %I:%M %p")
+        .to_string()
+}
+
+/// Scans running processes (via `/proc` on Linux, Toolhelp32 on Windows) to list desktop apps.
+fn detect_running_desktop_apps() -> Vec<String> {
+    let mut found = Vec::new();
+
+    #[cfg(target_os = "windows")]
     {
-        if let Ok(out) = Command::new("date")
-            .arg("+%A, %B %d, %Y %I:%M %p")
-            .output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return s;
+        for (stem, _pid) in system_eyes::list_windows_processes() {
+            let normalized = match stem.as_str() {
+                "chrome" => Some("google-chrome"),
+                "msedge" => Some("msedge"),
+                "firefox" => Some("firefox"),
+                "brave" => Some("brave"),
+                "code" => Some("code"),
+                "wt" | "windowsterminal" => Some("wt"),
+                "notepad" => Some("notepad"),
+                "spotify" => Some("spotify"),
+                "discord" => Some("discord"),
+                "obsidian" => Some("obsidian"),
+                "vlc" => Some("vlc"),
+                "slack" => Some("slack"),
+                "telegram" => Some("telegram"),
+                _ => None,
+            };
+            if let Some(name) = normalized {
+                if !found.iter().any(|x| x == name) {
+                    found.push(name.to_string());
                 }
             }
         }
     }
-    "unknown".to_string()
-}
-
-/// Scans `/proc/*/comm` on Linux (fast, zero subprocesses) to list running desktop apps.
-fn detect_running_desktop_apps() -> Vec<String> {
-    let mut found = Vec::new();
 
     #[cfg(target_os = "linux")]
     {
@@ -201,9 +222,21 @@ pub fn resolve_app_alias(raw: &str, ctx: &DesktopContext) -> String {
 
     #[cfg(target_os = "windows")]
     match lower.as_str() {
-        "terminal" | "console" => "wt".to_string(),
-        "vscode" | "vs code" => "code".to_string(),
-        "browser" => "msedge".to_string(),
+        "terminal" | "console" | "shell" => "wt".to_string(),
+        "cmd" | "command prompt" => "cmd".to_string(),
+        "powershell" => "powershell".to_string(),
+        "files" | "file manager" | "explorer" | "finder" => "explorer".to_string(),
+        "vscode" | "vs code" | "visual studio code" => "code".to_string(),
+        "browser" | "web browser" => ctx
+            .running_browser
+            .clone()
+            .unwrap_or_else(|| "msedge".to_string()),
+        "edge" | "microsoft edge" => "msedge".to_string(),
+        "chrome" | "google chrome" => "chrome".to_string(),
+        "calculator" | "calc" => "calc".to_string(),
+        "notepad" | "text editor" => "notepad".to_string(),
+        "paint" => "mspaint".to_string(),
+        "settings" | "system settings" => "ms-settings:".to_string(),
         _ => trimmed.to_string(),
     }
 
@@ -222,11 +255,7 @@ pub fn open_browser_tab(
     ctx: &DesktopContext,
 ) -> Result<String, String> {
     let (target_url, summary) = if let Some(u) = url.map(str::trim).filter(|s| !s.is_empty()) {
-        let normalized = if u.contains("://") || u.starts_with("about:") {
-            u.to_string()
-        } else {
-            format!("https://{u}")
-        };
+        let normalized = crate::os_util::normalize_http_url(u)?;
         let label = format!("Opened {normalized} in a new tab");
         (normalized, label)
     } else if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
@@ -236,7 +265,8 @@ pub fn open_browser_tab(
             format!("Searched Google for \"{q}\" in a new tab"),
         )
     } else {
-        let blank = if ctx.running_browser.as_deref() == Some("firefox") {
+        let blank = if cfg!(target_os = "linux") && ctx.running_browser.as_deref() == Some("firefox")
+        {
             "about:newtab".to_string()
         } else {
             "https://www.google.com".to_string()
@@ -303,13 +333,7 @@ pub fn open_browser_tab(
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd")
-            .args(["/C", "start", "", &target_url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Could not open browser tab '{target_url}': {e}"))?;
+        crate::os_util::open_url_in_default_browser(&target_url)?;
         Ok(summary)
     }
 
@@ -341,18 +365,17 @@ pub fn open_app_smart(
     let mut full_args: Vec<String> = parts.map(str::to_string).collect();
     full_args.extend(args.iter().cloned());
 
-    info!(target: "jarvis::desktop", bin, args = ?full_args, "opening app");
-    let mut cmd = Command::new(bin);
-    cmd.args(&full_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(home) = dirs::home_dir() {
-        cmd.current_dir(home);
-    }
-    cmd.spawn()
-        .map_err(|e| format!("Could not open '{bin}': {e}"))?;
+    #[cfg(target_os = "windows")]
+    let bin = match bin {
+        "google-chrome" | "chrome" => "chrome.exe",
+        "msedge" => "msedge.exe",
+        "firefox" => "firefox.exe",
+        "brave" => "brave.exe",
+        other => other,
+    };
 
+    info!(target: "jarvis::desktop", bin, args = ?full_args, "opening app");
+    crate::os_util::spawn_app_command(bin, &full_args)?;
     Ok(format!("Opened {bin}"))
 }
 
@@ -471,10 +494,15 @@ pub fn volume_control(action: &str, percent: Option<u8>) -> Result<String, Strin
         Ok(label)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::audio::win_audio::volume_control_win(action, percent)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (action, percent);
-        Err("Volume control is not yet wired on this OS".to_string())
+        Err("Volume control is not supported on this OS".to_string())
     }
 }
 
@@ -504,10 +532,51 @@ pub fn media_control(action: &str) -> Result<String, String> {
         Ok(label.to_string())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+            VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP,
+            VIRTUAL_KEY,
+        };
+
+        let act = action.trim().to_ascii_lowercase();
+        let (vk, label): (VIRTUAL_KEY, &str) = match act.as_str() {
+            "play_pause" | "toggle" | "pause" | "play" => (VK_MEDIA_PLAY_PAUSE, "play/pause"),
+            "next" | "skip" => (VK_MEDIA_NEXT_TRACK, "next-track"),
+            "previous" | "prev" | "back" => (VK_MEDIA_PREV_TRACK, "previous-track"),
+            "stop" => (VK_MEDIA_STOP, "stop"),
+            _ => return Err(format!("Unsupported media action '{action}'")),
+        };
+
+        let make_input = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let inputs = [make_input(Default::default()), make_input(KEYEVENTF_KEYUP)];
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent != inputs.len() as u32 {
+            return Err(format!(
+                "Windows rejected media key input (delivered {sent} of {})",
+                inputs.len()
+            ));
+        }
+        // Truthful wording: sending a global media key cannot prove a player received it.
+        Ok(format!("Sent {label} media key"))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = action;
-        Err("Media control is not yet wired on this OS".to_string())
+        Err("Media control is not supported on this OS".to_string())
     }
 }
 
@@ -546,6 +615,12 @@ mod tests {
         {
             assert_eq!(resolve_app_alias("terminal", &ctx), "cosmic-term");
             assert_eq!(resolve_app_alias("browser", &ctx), "firefox");
+            assert_eq!(resolve_app_alias("vscode", &ctx), "code");
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(resolve_app_alias("terminal", &ctx), "wt");
+            assert_eq!(resolve_app_alias("files", &ctx), "explorer");
             assert_eq!(resolve_app_alias("vscode", &ctx), "code");
         }
     }

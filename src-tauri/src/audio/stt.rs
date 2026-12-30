@@ -1243,6 +1243,7 @@ fn load_shared_libraries(c_api_lib_path: &Path) -> Result<(Option<Library>, Libr
     let mut ort_lib = None;
 
     if let Some(lib_dir) = c_api_lib_path.parent() {
+        crate::os_util::add_dll_search_dir(lib_dir);
         let preferred = [
             lib_dir.join("libonnxruntime.so"),
             lib_dir.join("onnxruntime.dll"),
