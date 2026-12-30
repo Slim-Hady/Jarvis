@@ -297,7 +297,7 @@ impl PlatformLiveSink {
         #[cfg(target_os = "linux")]
         {
             use std::io::Write;
-            use std::process::{Command, Stdio};
+            use std::process::Stdio;
 
             let rate_s = sample_rate.to_string();
             let candidates: &[(&str, Vec<String>)] = &[
@@ -343,7 +343,7 @@ impl PlatformLiveSink {
             ];
 
             for (bin, args) in candidates {
-                if let Ok(mut child) = Command::new(bin)
+                if let Ok(mut child) = crate::os_util::command(bin)
                     .args(args)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
@@ -413,7 +413,7 @@ impl PlatformLiveSink {
                 ),
             ];
             for (bin, args) in candidates {
-                if let Ok(mut child) = Command::new(bin)
+                if let Ok(mut child) = crate::os_util::command(bin)
                     .args(args)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())

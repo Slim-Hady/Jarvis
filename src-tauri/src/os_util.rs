@@ -10,20 +10,127 @@
 use std::ffi::OsStr;
 use std::process::{Command, Stdio};
 
-/// Creates a `Command` pre-configured for clean background execution.
+/// Environment variables injected by Linux AppImage runtimes that poison host
+/// binaries (`python3`, `firefox`, `xdg-open`, `cosmic-screenshot`, `pactl`, etc.)
+/// by forcing them to load older bundled Ubuntu 22.04 shared libraries (`ADR-CC-07`).
+#[cfg(any(target_os = "linux", test))]
+const APPIMAGE_POISON_VARS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "GI_TYPELIB_PATH",
+    "GTK_PATH",
+    "GTK_DATA_PREFIX",
+    "GTK_EXE_PREFIX",
+    "GTK_IM_MODULE_FILE",
+    "GTK_MODULES",
+    "QT_PLUGIN_PATH",
+    "GSETTINGS_SCHEMA_DIR",
+    "GIO_MODULE_DIR",
+    "GDK_PIXBUF_MODULE_FILE",
+];
+
+#[cfg(any(target_os = "linux", test))]
+fn strip_appdir_entries(colon_list: &str, appdir: Option<&str>) -> String {
+    let clean_appdir = appdir.map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty());
+    colon_list
+        .split(':')
+        .filter(|entry| {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            if trimmed.starts_with("/tmp/.mount_") {
+                return false;
+            }
+            if let Some(prefix) = clean_appdir {
+                if trimmed == prefix || trimmed.starts_with(&format!("{prefix}/")) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+#[cfg(target_os = "linux")]
+fn is_appimage_runtime() -> bool {
+    std::env::var_os("APPIMAGE").is_some()
+        || std::env::var("APPDIR")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+}
+
+/// Creates a `Command` pre-configured for clean host execution across Windows & Linux.
 pub fn command<S: AsRef<OsStr>>(program: S) -> Command {
     let mut cmd = Command::new(program);
     configure_command(&mut cmd);
     cmd
 }
 
-/// Applies platform process-creation flags (no-op outside Windows).
+/// Creates an async `tokio::process::Command` pre-configured for clean host execution.
+pub fn tokio_command<S: AsRef<OsStr>>(program: S) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(program);
+    configure_tokio_command(&mut cmd);
+    cmd
+}
+
+/// Applies platform process-creation flags:
+/// - Windows: `CREATE_NO_WINDOW` (`0x0800_0000`) so background helpers never flash a console.
+/// - Linux AppImage: strips bundled AppImage library/Python/GTK env vars (`ADR-CC-07`).
 pub fn configure_command(cmd: &mut Command) -> &mut Command {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if is_appimage_runtime() {
+            for key in APPIMAGE_POISON_VARS {
+                cmd.env_remove(key);
+            }
+            let appdir = std::env::var("APPDIR").ok();
+            for list_var in ["PATH", "XDG_DATA_DIRS"] {
+                if let Ok(raw) = std::env::var(list_var) {
+                    let cleaned = strip_appdir_entries(&raw, appdir.as_deref());
+                    if !cleaned.is_empty() {
+                        cmd.env(list_var, cleaned);
+                    }
+                }
+            }
+        }
+    }
+    cmd
+}
+
+/// Applies the same Windows `CREATE_NO_WINDOW` and Linux AppImage env sanitization
+/// to an async `tokio::process::Command` (`ADR-CC-07`).
+pub fn configure_tokio_command(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if is_appimage_runtime() {
+            for key in APPIMAGE_POISON_VARS {
+                cmd.env_remove(key);
+            }
+            let appdir = std::env::var("APPDIR").ok();
+            for list_var in ["PATH", "XDG_DATA_DIRS"] {
+                if let Ok(raw) = std::env::var(list_var) {
+                    let cleaned = strip_appdir_entries(&raw, appdir.as_deref());
+                    if !cleaned.is_empty() {
+                        cmd.env(list_var, cleaned);
+                    }
+                }
+            }
+        }
     }
     cmd
 }
@@ -143,7 +250,7 @@ pub fn spawn_app_command(bin: &str, full_args: &[String]) -> Result<(), String> 
 
     #[cfg(not(target_os = "windows"))]
     {
-        let mut cmd = Command::new(trimmed);
+        let mut cmd = command(trimmed);
         cmd.args(full_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -344,5 +451,16 @@ mod tests {
         // Bare strings with a colon in host position (except localhost/IP ports) are not schemes.
         assert!(normalize_http_url("cmd: /c calc").is_err());
         assert!(normalize_http_url("not a url").is_err());
+    }
+
+    #[test]
+    fn strip_appdir_entries_removes_appimage_mount_paths_and_keeps_host_paths() {
+        let raw_path = "/tmp/.mount_JarvisiCEFgg/usr/bin/:/tmp/.mount_JarvisiCEFgg/bin/:/usr/local/bin:/usr/bin:/bin";
+        let cleaned = strip_appdir_entries(raw_path, Some("/tmp/.mount_JarvisiCEFgg"));
+        assert_eq!(cleaned, "/usr/local/bin:/usr/bin:/bin");
+
+        let raw_xdg = "/tmp/.mount_JarvisiCEFgg/usr/share/:/usr/share:/usr/local/share";
+        let cleaned_xdg = strip_appdir_entries(raw_xdg, Some("/tmp/.mount_JarvisiCEFgg"));
+        assert_eq!(cleaned_xdg, "/usr/share:/usr/local/share");
     }
 }

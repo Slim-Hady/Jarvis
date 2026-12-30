@@ -174,7 +174,7 @@ pub fn detect_system_default_browser() -> Option<String> {
                         }
                     }
                 }
-                if let Ok(out) = Command::new("xdg-settings")
+                if let Ok(out) = crate::os_util::command("xdg-settings")
                     .args(["get", "default-web-browser"])
                     .output()
                 {
@@ -473,37 +473,37 @@ pub fn open_browser_tab(
     #[cfg(target_os = "linux")]
     {
         let spawn_result = match chosen_browser.as_deref() {
-            Some("firefox") => Command::new("firefox")
+            Some("firefox") => crate::os_util::command("firefox")
                 .args(["--new-tab", &target_url])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn(),
-            Some("msedge") => Command::new("microsoft-edge")
+            Some("msedge") => crate::os_util::command("microsoft-edge")
                 .args(["--new-tab", &target_url])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn(),
-            Some("google-chrome") => Command::new("google-chrome")
+            Some("google-chrome") => crate::os_util::command("google-chrome")
                 .args(["--new-tab", &target_url])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn(),
-            Some("chromium") => Command::new("chromium")
+            Some("chromium") => crate::os_util::command("chromium")
                 .args(["--new-tab", &target_url])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn(),
-            Some("brave") => Command::new("brave")
+            Some("brave") => crate::os_util::command("brave")
                 .args(["--new-tab", &target_url])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn(),
-            _ => Command::new("xdg-open")
+            _ => crate::os_util::command("xdg-open")
                 .arg(&target_url)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -733,7 +733,7 @@ pub fn volume_control(action: &str, percent: Option<u8>) -> Result<String, Strin
             _ => return Err(format!("Unsupported volume action '{action}'")),
         };
 
-        let status = Command::new("pactl")
+        let status = crate::os_util::command("pactl")
             .args(&args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -809,7 +809,7 @@ pub fn media_control(action: &str) -> Result<String, String> {
             _ => return Err(format!("Unsupported media action '{action}'")),
         };
 
-        let status = Command::new("playerctl")
+        let status = crate::os_util::command("playerctl")
             .arg(subcmd)
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -251,12 +251,12 @@ fn run_accept_loop(
         }
 
         if read_ok && line.starts_with("JARVIS_SHOW") {
-            let _ = stream.write_all(RESP_OK.as_bytes());
-            let _ = stream.flush();
             let cb = on_focus.lock().ok().and_then(|g| g.clone());
             if let Some(focus) = cb {
                 focus();
             }
+            let _ = stream.write_all(RESP_OK.as_bytes());
+            let _ = stream.flush();
         }
     }
     // Dropping `listener` here frees the OS socket immediately.

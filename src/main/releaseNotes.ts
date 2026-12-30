@@ -4,6 +4,23 @@ export interface ReleaseHighlight {
 }
 
 const VERSION_HIGHLIGHTS: Record<string, ReleaseHighlight[]> = {
+  "0.2.7": [
+    {
+      title: "AppImage Visual Clicking & Host App Fix (Wayland + All Linux Distros)",
+      detail:
+        "Strips AppImage-injected library/Python/GTK paths before running host tools so Wayland RemoteDesktop visual clicks inside Firefox and host apps work cleanly on Pop!_OS, Ubuntu 24.04+, Fedora, and Arch.",
+    },
+    {
+      title: "Real Speaker Loudness Metering on Linux (Windows WASAPI Parity)",
+      detail:
+        "Checks actual speaker audio energy before muting your mic when Screen Audio Listening is Off — silent open audio streams (like opencode or idle tabs) can no longer silence Jarvis.",
+    },
+    {
+      title: "Multilingual Sleep / Hide / Appear + Real Live Sleep Tool",
+      detail:
+        "Understands Arabic, English, and German commands ('Jarvis سليب', 'جارفيس نام', 'Jarvis go to sleep', 'جارفيس اخفي') and properly disconnects Gemini Live into Standby when the sleep tool runs.",
+    },
+  ],
   "0.2.6": [
     {
       title: "Strict Single-Instance Guard (No More Duplicate Jarvis or Double Voices)",

@@ -5,7 +5,8 @@
 //! as well as arbitrary user-defined shortcuts (Open App, Open URL, Shell Command).
 
 #[cfg(not(target_os = "windows"))]
-use std::process::Command;
+use std::process::Stdio;
+#[cfg(target_os = "windows")]
 use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
@@ -242,7 +243,7 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
             #[cfg(target_os = "linux")]
             {
                 // Truthfully check whether the app is actually running before closing it (`FR-13`).
-                let check = Command::new("pgrep")
+                let check = crate::os_util::command("pgrep")
                     .args(["-x", target])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -252,7 +253,7 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
                     return Err(format!("'{target}' is not currently open"));
                 }
 
-                let status = Command::new("pkill")
+                let status = crate::os_util::command("pkill")
                     .args(["-TERM", "-x", target])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -319,7 +320,7 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
 
             #[cfg(target_os = "macos")]
             {
-                let status = Command::new("pkill")
+                let status = crate::os_util::command("pkill")
                     .args(["-TERM", "-x", target])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -355,7 +356,7 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
 
             #[cfg(not(target_os = "windows"))]
             let res = {
-                let mut cmd = Command::new("sh");
+                let mut cmd = crate::os_util::command("sh");
                 cmd.args(["-c", trimmed])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -413,7 +414,8 @@ fn words_fuzzy_equal(heard: &str, target: &str) -> bool {
     if heard == target {
         return true;
     }
-    // Common STT phonetic homophones for proper noun "jarvis" and short command words.
+    // Common STT phonetic homophones and multilingual (Arabic / German) script aliases
+    // for "jarvis" and core built-in commands (`ADR-LV-11`).
     let phonetic_match = match target {
         "jarvis" => matches!(
             heard,
@@ -430,17 +432,50 @@ fn words_fuzzy_equal(heard: &str, target: &str) -> bool {
                 | "java"
                 | "javas"
                 | "charles"
+                | "جارفس"
+                | "جارفيس"
+                | "جرفس"
+                | "جارفز"
+                | "جرفيس"
         ),
-        "show" => matches!(heard, "sure" | "shaw" | "shoe" | "shu" | "shoo" | "chu"),
-        "hide" => matches!(heard, "high" | "height" | "hyde" | "hides"),
-        "sleep" => matches!(heard, "slip" | "asleep"),
-        "off" => matches!(heard, "of" | "oft"),
+        "show" => matches!(
+            heard,
+            "sure" | "shaw" | "shoe" | "shu" | "shoo" | "chu" | "اظهر" | "اطلع" | "zeig" | "zeigen"
+        ),
+        "appear" => matches!(heard, "اظهر" | "اطلع" | "تعال" | "zeig" | "zeigen"),
+        "hide" => matches!(
+            heard,
+            "high"
+                | "height"
+                | "hyde"
+                | "hides"
+                | "اخفي"
+                | "اختفي"
+                | "خبي"
+                | "استخبى"
+                | "versteck"
+                | "verstecken"
+        ),
+        "sleep" => matches!(
+            heard,
+            "slip"
+                | "asleep"
+                | "standby"
+                | "سليب"
+                | "نام"
+                | "استريح"
+                | "ارتاح"
+                | "اسكت"
+                | "schlaf"
+                | "schlafen"
+        ),
+        "off" => matches!(heard, "of" | "oft" | "اقفل" | "اطفي" | "قفل"),
         _ => false,
     };
     if phonetic_match {
         return true;
     }
-    let max_len = heard.len().max(target.len());
+    let max_len = heard.chars().count().max(target.chars().count());
     let dist = edit_distance(heard, target);
     match max_len {
         0..=2 => dist == 0,
@@ -451,7 +486,8 @@ fn words_fuzzy_equal(heard: &str, target: &str) -> bool {
 }
 
 /// Returns `true` when `transcript` matches `phrase` cleanly (exact, sliding-window
-/// word-level fuzzy match, or spaceless compound match like `"a peer"` <-> `"appear"`).
+/// word-level fuzzy match, short 2-word filler-tolerant match like `"Jarvis go to sleep"`
+/// or `"يا جارفيس روح نام"`, or spaceless compound match like `"a peer"` <-> `"appear"`).
 pub fn matches_phrase_fuzzy(transcript: &str, phrase: &str) -> bool {
     let heard_words = normalize_words(transcript);
     let target_words = normalize_words(phrase);
@@ -468,6 +504,21 @@ pub fn matches_phrase_fuzzy(transcript: &str, phrase: &str) -> bool {
                 .all(|(h, t)| words_fuzzy_equal(h, t))
             {
                 return true;
+            }
+        }
+    }
+
+    // 1b. Filler-tolerant 2-word command match (`ADR-LV-11`): catches natural phrasings like
+    // `"Jarvis go to sleep"`, `"go to sleep Jarvis"`, or `"يا جارفيس روح نام"` within 4 words.
+    if target_words.len() == 2 && heard_words.len() >= 2 {
+        for (i, w) in heard_words.iter().enumerate() {
+            if words_fuzzy_equal(w, &target_words[0]) {
+                let start = i.saturating_sub(3);
+                let end = (i + 4).min(heard_words.len());
+                if (start..end).any(|j| j != i && words_fuzzy_equal(&heard_words[j], &target_words[1]))
+                {
+                    return true;
+                }
             }
         }
     }
@@ -554,6 +605,32 @@ mod tests {
         );
         assert_eq!(
             match_transcript_to_shortcut("hello how is the weather", &shortcuts),
+            None
+        );
+        // Multilingual (Arabic & natural English) sleep / hide / appear commands (`ADR-LV-11`).
+        assert_eq!(
+            match_transcript_to_shortcut("ماشي يا Jarvis سليب.", &shortcuts).as_deref(),
+            Some("builtin_sleep")
+        );
+        assert_eq!(
+            match_transcript_to_shortcut("يا جارفيس روح نام", &shortcuts).as_deref(),
+            Some("builtin_sleep")
+        );
+        assert_eq!(
+            match_transcript_to_shortcut("Jarvis, go to sleep please.", &shortcuts).as_deref(),
+            Some("builtin_sleep")
+        );
+        assert_eq!(
+            match_transcript_to_shortcut("جارفيس اخفي", &shortcuts).as_deref(),
+            Some("builtin_hide")
+        );
+        assert_eq!(
+            match_transcript_to_shortcut("جارفيس اظهر", &shortcuts).as_deref(),
+            Some("builtin_appear")
+        );
+        // Casual Arabic sentence mentioning sleep without assistant name must NOT false-trigger.
+        assert_eq!(
+            match_transcript_to_shortcut("انا عايز انام بدري النهاردة", &shortcuts),
             None
         );
     }

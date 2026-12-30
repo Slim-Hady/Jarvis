@@ -407,7 +407,7 @@ async fn download_and_open_linux_deb(app: &AppHandle) -> Result<String, String> 
     // and restart Jarvis automatically; fall back to `xdg-open` if `pkexec` is unavailable (`ADR-RP-07`).
     #[cfg(target_os = "linux")]
     {
-        let pkexec_res = tokio::process::Command::new("pkexec")
+        let pkexec_res = crate::os_util::tokio_command("pkexec")
             .args(["apt-get", "install", "-y"])
             .arg(&final_path)
             .stdin(std::process::Stdio::null())
@@ -435,7 +435,7 @@ async fn download_and_open_linux_deb(app: &AppHandle) -> Result<String, String> 
                 ));
             }
             _ => {
-                if let Ok(child) = std::process::Command::new("xdg-open")
+                if let Ok(child) = crate::os_util::command("xdg-open")
                     .arg(&final_path)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())

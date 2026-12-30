@@ -9,7 +9,6 @@
 //!   all audio and worker threads stop cleanly before process exit.
 
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -692,7 +691,7 @@ pub fn open_folder_in_file_manager(dir: &Path) -> Result<(), String> {
     }
 
     #[cfg(target_os = "linux")]
-    let child = Command::new("xdg-open").arg(dir).spawn();
+    let child = crate::os_util::command("xdg-open").arg(dir).spawn();
 
     #[cfg(target_os = "windows")]
     let child = Command::new("explorer").arg(dir).spawn();

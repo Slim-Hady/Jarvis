@@ -80,11 +80,10 @@ jobs:
           releaseBody: |
             Open-source, voice-first autonomous desktop agent for Windows 10/11 and Linux.
 
-            ### What's new in v0.2.6
-            - **Strict Single-Instance Guard (Windows & Linux):** Prevents duplicate Jarvis copies, double voices, and duplicate floating HUDs; re-launching focuses the running window and hands over cleanly on Update & Restart
-            - **Zero Self-Echo Feedback Loop:** Tracks true OS speaker drain plus a 750 ms acoustic echo tail and drops queued mic frames while speaking — so Jarvis never hears or replies to its own voice, even with open speakers or Screen Audio Listening enabled
-            - **Floating HUD Stays Hidden + Reliable Sleep/Hide Commands:** Errors never re-spawn a dismissed red floating HUD, clicking `×` or saying `"Jarvis, hide"` unmaps immediately and stays hidden, and `"Jarvis, sleep"` works even right after `"Jarvis, hide"`
-            - **Single-Voice Exclusivity & Quiet-Mic Wake Fix:** Never overlaps Piper/REST TTS on top of Gemini Live, and wakes reliably even at ~40% OS microphone gain while keeping quiet standby CPU under 0.5%
+            ### What's new in v0.2.7
+            - **Linux AppImage Visual Clicking & Host App Fix:** Strips AppImage-bundled Ubuntu 22.04 library/Python/GTK env vars when launching host tools (`python3` Wayland clicks, browsers, `xdg-open`, shell, `ffmpeg`), fixing the `libgirepository` `ImportError` on Pop!_OS, Ubuntu 24.04+, Fedora, and Arch
+            - **Linux Real Speaker Loudness Metering (Windows Parity):** Measures actual audio energy on your speaker monitor instead of muting on silent open streams (so background tools like `opencode` / idle tabs never block Jarvis from hearing you, while real videos/recordings still pause listening when Screen Audio Listening is Off)
+            - **Multilingual Sleep / Hide / Appear + Real Live `sleep` Tool Execution:** Recognizes Arabic, English, and German voice commands (`"ماشي يا Jarvis سليب"`, `"يا جارفيس روح نام"`, `"Jarvis, go to sleep"`, `"جارفيس اخفي"`) locally and genuinely closes Gemini Live when the `sleep` tool fires
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

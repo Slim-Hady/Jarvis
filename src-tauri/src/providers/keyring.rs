@@ -9,7 +9,7 @@
 #[cfg(target_os = "linux")]
 use std::io::Write;
 #[cfg(not(target_os = "windows"))]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 pub const KEYRING_SERVICE: &str = "jarvis";
 pub const GROQ_API_KEY_ACCOUNT: &str = "groq_api_key";
@@ -65,7 +65,7 @@ pub fn store_secret(account: &str, label: &str, secret: &str) -> Result<(), Stri
 
     #[cfg(target_os = "linux")]
     {
-        let mut child = Command::new("secret-tool")
+        let mut child = crate::os_util::command("secret-tool")
             .args([
                 "store",
                 &format!("--label={label}"),
@@ -162,7 +162,7 @@ pub fn store_secret(account: &str, label: &str, secret: &str) -> Result<(), Stri
 pub fn get_secret(account: &str) -> Result<Option<String>, String> {
     #[cfg(target_os = "linux")]
     {
-        let output = Command::new("secret-tool")
+        let output = crate::os_util::command("secret-tool")
             .args(["lookup", "service", KEYRING_SERVICE, "account", account])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -240,7 +240,7 @@ pub fn get_secret(account: &str) -> Result<Option<String>, String> {
 pub fn delete_secret(account: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        let output = Command::new("secret-tool")
+        let output = crate::os_util::command("secret-tool")
             .args(["clear", "service", KEYRING_SERVICE, "account", account])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

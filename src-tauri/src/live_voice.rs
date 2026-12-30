@@ -73,6 +73,7 @@ enum OutboundCmd {
         name: String,
         result: Result<String, String>,
     },
+    SleepAfterTurn,
     Shutdown,
 }
 
@@ -594,7 +595,7 @@ fn build_live_system_instruction(
          Live Desktop Context:\n{}\n\
          CRITICAL RULES:\n\
          1. STRICT PER-TURN LANGUAGE MIRRORING (NEVER STAY STUCK IN ANOTHER LANGUAGE): You natively understand 70+ languages (English, Arabic, German, etc.), and you MUST ALWAYS reply in the EXACT language {user} spoke in their LATEST utterance! If {user} speaks English, reply 100% in natural English. If {user} speaks Arabic, reply in Arabic. If {user} speaks German, reply in German. NEVER default to Arabic or stay stuck in an older language just because earlier conversation history contained Arabic or another language! Keep spoken answers warm, crisp, and fast (1-3 short sentences unless teaching a lesson or explaining a screen).\n\
-         2. ACT WITH TOOLS, NEVER LIE: Whenever {user} asks to open an app, find/open a file (like a CV), browse, click on screen, run code/shell, edit a video (`edit_video`), or update workspace `plan.md`, CALL THE TOOL immediately. NEVER claim an action succeeded unless the tool response confirmed success.\n\
+         2. ACT WITH TOOLS, NEVER LIE: Whenever {user} asks to open an app, find/open a file (like a CV), browse, click on screen, run code/shell, edit a video (`edit_video`), update workspace `plan.md`, OR go to sleep / hide / show the orb in ANY language (English, Arabic like \"سليب\"/\"نام\"/\"اخفي\"/\"اظهر\", German, etc.), CALL THE CORRESPONDING TOOL (`sleep`, `hide_hud`, `show_hud`, etc.) immediately! NEVER just reply \"Going to sleep\" or \"أنا في وضع الاستعداد\" without actually calling the `sleep` tool, and NEVER claim any action succeeded unless the tool response confirmed success.\n\
          3. THINK CAREFULLY, USE THE GRID, AND VERIFY EVERY ACTION:\n\
             - NEVER guess a username URL like `x.com/SlimHady`, `x.com/profile`, `x.com/notifications`, or `x.com/explore` when asked to open the user's own profile! Guessing opens a STRANGER's profile!\n\
             - Every screenshot has a CYAN 0..1000 coordinate ruler grid (`100..900` major lines, 50-unit minor lines). Read exact `(x, y)` coordinates straight off the grid before calling `os_input(action: \"click\", x, y)`.\n\
@@ -979,6 +980,7 @@ async fn run_live_ws_session(
         let turn_tool_summaries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let tab_guard = Arc::new(Mutex::new(TabSpamGuard::new()));
         let mut spoke_this_turn = false;
+        let mut sleep_after_turn = false;
         let mut last_triggered_shortcut_id: Option<String> = None;
         let mut drain_poll = tokio::time::interval(Duration::from_millis(120));
         drain_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -996,6 +998,13 @@ async fn run_live_ws_session(
                     if !audio_out.is_actively_draining() {
                         waiting_playback_drain = false;
                         let rt = app.state::<AppRuntime>();
+                        if sleep_after_turn {
+                            info!(target: "jarvis::live", "sleep tool farewell drained; returning to standby");
+                            stop_flag.store(true, Ordering::SeqCst);
+                            audio_out.interrupt();
+                            rt.dispatch(&app, FsmEvent::Stop);
+                            break;
+                        }
                         if matches!(rt.state_snapshot(), AssistantState::Speaking { .. }) {
                             rt.dispatch(&app, FsmEvent::SpeechFinished { dismiss_to_sleep: false });
                         }
@@ -1088,6 +1097,9 @@ async fn run_live_ws_session(
                                 reconnect_reason = safe_err;
                                 break;
                             }
+                        }
+                        OutboundCmd::SleepAfterTurn => {
+                            sleep_after_turn = true;
                         }
                         OutboundCmd::Shutdown => {
                             let _ = ws_write.send(Message::Close(None)).await;
@@ -1377,6 +1389,10 @@ async fn run_live_ws_session(
                                             }
                                         }
                                     }
+                                    let is_sleep_tool = matches!(
+                                        parsed_tool,
+                                        crate::providers::AssistantToolCall::Sleep
+                                    );
                                     let _ = tx_tool
                                         .send(OutboundCmd::ToolResponse {
                                             id: fc.id,
@@ -1384,6 +1400,9 @@ async fn run_live_ws_session(
                                             result: Ok(final_obs),
                                         })
                                         .await;
+                                    if is_sleep_tool {
+                                        let _ = tx_tool.send(OutboundCmd::SleepAfterTurn).await;
+                                    }
                                 }
                                 Err(err) => {
                                     let _ = tx_tool
@@ -1410,6 +1429,13 @@ async fn run_live_ws_session(
                     audio_out.end_turn();
                     if spoke_this_turn {
                         waiting_playback_drain = true;
+                    } else if sleep_after_turn {
+                        info!(target: "jarvis::live", "sleep tool completed silently; returning to standby");
+                        stop_flag.store(true, Ordering::SeqCst);
+                        audio_out.interrupt();
+                        let rt = app.state::<AppRuntime>();
+                        rt.dispatch(&app, FsmEvent::Stop);
+                        break;
                     }
                     spoke_this_turn = false;
                     last_triggered_shortcut_id = None;

@@ -95,17 +95,105 @@ impl DesktopAudioGate {
                             "desktop speaker audio gate changed"
                         );
                     }
-                    thread::sleep(Duration::from_millis(350));
+                    thread::sleep(Duration::from_millis(450));
                 }
             });
     }
 }
 
+/// Computes `(peak, rms)` in normalized `[0.0, 1.0]` from raw mono 16-bit little-endian PCM bytes.
+#[cfg(any(target_os = "linux", test))]
+pub fn pcm16_audio_level(bytes: &[u8]) -> (f32, f32) {
+    let mut peak: f32 = 0.0;
+    let mut sum_sq: f64 = 0.0;
+    let mut count: usize = 0;
+    for pair in bytes.chunks_exact(2) {
+        let s = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0;
+        let abs = s.abs();
+        if abs > peak {
+            peak = abs;
+        }
+        sum_sq += (s as f64) * (s as f64);
+        count += 1;
+    }
+    if count == 0 {
+        return (0.0, 0.0);
+    }
+    let rms = (sum_sq / count as f64).sqrt() as f32;
+    (peak, rms)
+}
+
+#[cfg(any(target_os = "linux", test))]
+const LINUX_MONITOR_PEAK_THRESHOLD: f32 = 0.015;
+#[cfg(any(target_os = "linux", test))]
+const LINUX_MONITOR_RMS_THRESHOLD: f32 = 0.005;
+
+#[cfg(target_os = "linux")]
+fn monitor_has_audible_audio(monitor_source: &str) -> bool {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+
+    // Sample ~80 ms of 8 kHz mono s16le (1,280 bytes) from the speaker sink monitor (`ADR-VP-15`).
+    const SAMPLE_BYTES: usize = 1_280;
+
+    let Ok(mut child) = crate::os_util::command("parec")
+        .args([
+            "--raw",
+            "--format=s16le",
+            "--rate=8000",
+            "--channels=1",
+            "--latency-msec=40",
+            &format!("--device={monitor_source}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    };
+
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    let _ = thread::Builder::new()
+        .name("jarvis-monitor-probe".to_string())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut buf = vec![0u8; SAMPLE_BYTES];
+            let mut filled = 0;
+            while filled < SAMPLE_BYTES {
+                match stdout.read(&mut buf[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(_) => break,
+                }
+            }
+            buf.truncate(filled);
+            let _ = tx.send(buf);
+        });
+
+    let captured = rx.recv_timeout(Duration::from_millis(320)).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let Some(bytes) = captured else {
+        return false;
+    };
+    let (peak, rms) = pcm16_audio_level(&bytes);
+    peak >= LINUX_MONITOR_PEAK_THRESHOLD || rms >= LINUX_MONITOR_RMS_THRESHOLD
+}
+
 #[cfg(target_os = "linux")]
 fn detect_other_desktop_audio_playing() -> bool {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    let Ok(sinks_out) = Command::new("pactl")
+    let Ok(sinks_out) = crate::os_util::command("pactl")
         .args(["list", "short", "sinks"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -117,12 +205,12 @@ fn detect_other_desktop_audio_playing() -> bool {
         return false;
     }
 
-    let running_sinks = parse_running_sink_ids(&String::from_utf8_lossy(&sinks_out.stdout));
+    let running_sinks = parse_running_sinks(&String::from_utf8_lossy(&sinks_out.stdout));
     if running_sinks.is_empty() {
         return false;
     }
 
-    let Ok(inputs_out) = Command::new("pactl")
+    let Ok(inputs_out) = crate::os_util::command("pactl")
         .args(["list", "sink-inputs"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -134,24 +222,64 @@ fn detect_other_desktop_audio_playing() -> bool {
         return false;
     }
 
-    parse_running_external_sink_inputs(
+    let active_sink_names = find_active_external_sink_names(
         &running_sinks,
         &String::from_utf8_lossy(&inputs_out.stdout),
         std::process::id(),
-    )
+    );
+    if active_sink_names.is_empty() {
+        return false;
+    }
+
+    // Verify real audible audio is actually playing on the speaker monitor (`ADR-VP-15`),
+    // so silent always-open streams like `opencode` (`miniaudio:0`) never mute the mic.
+    for sink_name in active_sink_names {
+        if monitor_has_audible_audio(&format!("{sink_name}.monitor")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parses `pactl list short sinks` and returns `(sink_id, sink_name)` pairs currently `RUNNING`.
+#[cfg(any(target_os = "linux", test))]
+pub fn parse_running_sinks(raw: &str) -> Vec<(String, String)> {
+    let mut sinks = Vec::new();
+    for line in raw.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 5 && cols.last().copied() == Some("RUNNING") {
+            sinks.push((cols[0].to_string(), cols[1].to_string()));
+        }
+    }
+    sinks
 }
 
 /// Parses `pactl list short sinks` and returns numeric sink IDs currently `RUNNING`.
 #[cfg(any(target_os = "linux", test))]
 pub fn parse_running_sink_ids(raw: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    for line in raw.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 5 && cols.last().copied() == Some("RUNNING") {
-            ids.push(cols[0].to_string());
+    parse_running_sinks(raw)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Returns the unique `sink_name`s for `RUNNING` sinks that have at least one uncorked,
+/// unmuted external playback stream (excluding Jarvis TTS and dummy speech-dispatcher).
+#[cfg(any(target_os = "linux", test))]
+pub fn find_active_external_sink_names(
+    running_sinks: &[(String, String)],
+    raw: &str,
+    self_pid: u32,
+) -> Vec<String> {
+    let sink_ids: Vec<String> = running_sinks.iter().map(|(id, _)| id.clone()).collect();
+    let matched_ids = collect_active_external_sink_ids(&sink_ids, raw, self_pid);
+    let mut names = Vec::new();
+    for (id, name) in running_sinks {
+        if matched_ids.iter().any(|m| m == id) && !names.iter().any(|n| n == name) {
+            names.push(name.clone());
         }
     }
-    ids
+    names
 }
 
 /// Parses `pactl list sink-inputs` and returns `true` if ANY uncorked, unmuted playback stream
@@ -163,8 +291,17 @@ pub fn parse_running_external_sink_inputs(
     raw: &str,
     self_pid: u32,
 ) -> bool {
+    !collect_active_external_sink_ids(running_sinks, raw, self_pid).is_empty()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn collect_active_external_sink_ids(
+    running_sinks: &[String],
+    raw: &str,
+    self_pid: u32,
+) -> Vec<String> {
     if running_sinks.is_empty() {
-        return false;
+        return Vec::new();
     }
 
     #[derive(Default)]
@@ -212,13 +349,14 @@ pub fn parse_running_external_sink_inputs(
     }
 
     let mut cur: Option<InputBlock> = None;
+    let mut matched = Vec::new();
 
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("Sink Input #") {
             if let Some(prev) = cur.take() {
                 if is_external_active(&prev, running_sinks, self_pid) {
-                    return true;
+                    matched.push(prev.sink);
                 }
             }
             cur = Some(InputBlock::default());
@@ -244,10 +382,10 @@ pub fn parse_running_external_sink_inputs(
 
     if let Some(last) = cur {
         if is_external_active(&last, running_sinks, self_pid) {
-            return true;
+            matched.push(last.sink);
         }
     }
-    false
+    matched
 }
 
 #[cfg(target_os = "windows")]
@@ -378,5 +516,22 @@ Sink Input #210
             firefox_paused,
             9999
         ));
+    }
+
+    #[test]
+    fn pcm16_audio_level_distinguishes_silent_open_streams_from_audible_media() {
+        let silence = vec![0u8; 1_280];
+        let (peak, rms) = pcm16_audio_level(&silence);
+        assert!(peak < LINUX_MONITOR_PEAK_THRESHOLD);
+        assert!(rms < LINUX_MONITOR_RMS_THRESHOLD);
+
+        let mut speech = Vec::with_capacity(1_280);
+        for i in 0..640 {
+            let sample = ((i as f32 * 0.25).sin() * 3500.0) as i16;
+            speech.extend_from_slice(&sample.to_le_bytes());
+        }
+        let (peak2, rms2) = pcm16_audio_level(&speech);
+        assert!(peak2 >= LINUX_MONITOR_PEAK_THRESHOLD);
+        assert!(rms2 >= LINUX_MONITOR_RMS_THRESHOLD);
     }
 }

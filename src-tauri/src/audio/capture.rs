@@ -8,7 +8,7 @@
 use std::io::Read;
 use std::process::Child;
 #[cfg(not(target_os = "windows"))]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 #[cfg(not(target_os = "windows"))]
@@ -43,7 +43,7 @@ pub fn list_input_devices() -> Vec<InputDevice> {
 
     #[cfg(target_os = "linux")]
     {
-        let Ok(output) = Command::new("pactl").args(["list", "sources"]).output() else {
+        let Ok(output) = crate::os_util::command("pactl").args(["list", "sources"]).output() else {
             return Vec::new();
         };
         if !output.status.success() {
@@ -83,7 +83,7 @@ pub fn get_default_input_device_name() -> Option<String> {
 
     #[cfg(target_os = "linux")]
     {
-        let out = Command::new("pactl")
+        let out = crate::os_util::command("pactl")
             .arg("get-default-source")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -353,7 +353,7 @@ fn spawn_platform_capture_process(
         ];
 
         for (bin, args, fmt) in candidates {
-            match Command::new(bin)
+            match crate::os_util::command(bin)
                 .args(&args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())

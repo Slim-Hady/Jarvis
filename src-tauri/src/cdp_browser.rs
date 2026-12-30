@@ -8,7 +8,7 @@
 //! excluded from DOM inspection and automated typing.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -171,7 +171,7 @@ pub async fn ensure_cdp_browser_running(
     std::fs::create_dir_all(profile_dir)
         .map_err(|e| format!("Failed to create browser profile dir: {e}"))?;
 
-    let mut cmd = Command::new(&bin);
+    let mut cmd = crate::os_util::command(&bin);
     cmd.args([
         format!("--remote-debugging-port={CDP_PORT}"),
         format!("--user-data-dir={}", profile_dir.display()),

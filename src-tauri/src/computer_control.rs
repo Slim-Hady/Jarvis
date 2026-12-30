@@ -219,7 +219,7 @@ pub fn detect_display_layout() -> DisplayLayout {
 fn detect_display_layout_uncached() -> DisplayLayout {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(out) = std::process::Command::new("cosmic-randr")
+        if let Ok(out) = crate::os_util::command("cosmic-randr")
             .arg("list")
             .output()
         {
@@ -230,7 +230,7 @@ fn detect_display_layout_uncached() -> DisplayLayout {
                 }
             }
         }
-        if let Ok(out) = std::process::Command::new("wlr-randr").output() {
+        if let Ok(out) = crate::os_util::command("wlr-randr").output() {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
                 if let Some(layout) = parse_cosmic_randr(&text) {
@@ -238,7 +238,7 @@ fn detect_display_layout_uncached() -> DisplayLayout {
                 }
             }
         }
-        if let Ok(out) = std::process::Command::new("xrandr")
+        if let Ok(out) = crate::os_util::command("xrandr")
             .arg("--current")
             .output()
         {
@@ -764,7 +764,7 @@ fn capture_raw_screenshot_file(tmp_dir: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "linux")]
     {
         if find_first_binary(&["cosmic-screenshot"]).is_some() {
-            let status = std::process::Command::new("cosmic-screenshot")
+            let status = crate::os_util::command("cosmic-screenshot")
                 .args([
                     "--interactive=false",
                     "--modal=false",
@@ -800,7 +800,7 @@ fn capture_raw_screenshot_file(tmp_dir: &Path) -> Result<PathBuf, String> {
             if find_first_binary(&[bin]).is_none() {
                 continue;
             }
-            let status = std::process::Command::new(bin)
+            let status = crate::os_util::command(bin)
                 .args(args)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1344,7 +1344,7 @@ fn is_wayland_session() -> bool {
 #[cfg(target_os = "linux")]
 mod linux_portal {
     use std::io::{BufRead, BufReader, Write};
-    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::process::{Child, ChildStdin, ChildStdout, Stdio};
     use std::sync::{Mutex, OnceLock};
 
     use serde_json::{json, Value};
@@ -1600,7 +1600,7 @@ for line in sys.stdin:
                 "starting native Wayland RemoteDesktop portal session for pixel-exact multi-monitor clicks"
             );
 
-            let mut child = Command::new("python3")
+            let mut child = crate::os_util::command("python3")
                 .args(["-u", "-c", PORTAL_HELPER_PY, &token_path.to_string_lossy()])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -2654,7 +2654,7 @@ pub fn open_local_file_in_viewer(raw_path: &str) -> Result<String, String> {
 
     #[cfg(target_os = "linux")]
     {
-        let child = std::process::Command::new("xdg-open")
+        let child = crate::os_util::command("xdg-open")
             .arg(&path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -2797,14 +2797,13 @@ pub async fn run_shell_command(
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = tokio::process::Command::new("cmd");
+        let mut c = crate::os_util::tokio_command("cmd");
         c.args(["/C", trimmed]);
-        c.creation_flags(0x0800_0000);
         c
     };
     #[cfg(not(target_os = "windows"))]
     let mut cmd = {
-        let mut c = tokio::process::Command::new("sh");
+        let mut c = crate::os_util::tokio_command("sh");
         c.args(["-lc", trimmed]);
         c
     };
@@ -2984,9 +2983,7 @@ pub async fn edit_video_with_ffmpeg(
     let args = build_ffmpeg_args(action, &input, &output, start_time, end_time, extra)?;
     info!(target: "jarvis::media", action, input = %input.display(), output = %output.display(), "running ffmpeg edit_video");
 
-    let mut cmd = tokio::process::Command::new("ffmpeg");
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x0800_0000);
+    let mut cmd = crate::os_util::tokio_command("ffmpeg");
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

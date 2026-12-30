@@ -65,3 +65,22 @@
 - **Why:** Stops speaker-to-mic self-echo feedback loops completely (even when
   screen/recording audio listening is enabled), prevents overlapping dual voices,
   and keeps voice commands (`hide`, `sleep`) immediately responsive.
+
+## ADR-LV-11: Multilingual Sleep/Hide/Appear Recognition & Live `sleep` Tool Enforcement
+- **Decision:**
+  1. Extend local voice shortcut matching (`shortcuts.rs`) with multilingual
+     script/phonetic aliases for built-in commands (including Arabic `"جارفس"` /
+     `"جارفيس"`, `"سليب"` / `"نام"` / `"استريح"`, `"اخفي"` / `"اختفي"`,
+     `"اظهر"` / `"اطلع"`, `"اقفل"` / `"اطفي"`, and German `"schlaf"` /
+     `"versteck"` / `"zeig"`), requiring the assistant name alongside the action
+     word so normal conversation never false-triggers.
+  2. Wire `AssistantToolCall::Sleep` inside `execute_live_tool_call` /
+     `live_voice.rs` (`sleep_after_turn`) so whenever Gemini Live invokes the
+     `sleep` tool in any language, Jarvis lets the brief farewell finish draining
+     and then genuinely shuts down the Live WebSocket and transitions FSM to
+     `Sleeping` (previously `dismiss_to_sleep` was ignored in Live mode!).
+  3. Explicitly instruct Gemini Live in `build_live_system_instruction` to call
+     `sleep`, `hide_hud`, or `show_hud` immediately whenever asked in any
+     language rather than merely saying `"Going to sleep"` / `"أنا في وضع الاستعداد"`.
+- **Why:** Fixes the bug where saying `"ماشي يا Jarvis سليب"` caused Gemini Live
+  to answer `"أنا في وضع الاستعداد"` while staying permanently awake on the WebSocket.

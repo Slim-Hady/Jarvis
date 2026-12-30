@@ -28,6 +28,11 @@
   <url type="homepage">https://github.com/Slim-Hady/Jarvis</url>
   <url type="bugtracker">https://github.com/Slim-Hady/Jarvis/issues</url>
   <releases>
+    <release version="0.2.7" date="2026-12-30">
+      <description>
+        <p>Fixes Linux AppImage host-subprocess environment leaks so Wayland RemoteDesktop visual clicks and host apps work reliably on Pop!_OS, Ubuntu 24.04+, Fedora, and Arch; upgrades Linux DesktopAudioGate to real speaker-monitor peak/RMS metering matching Windows WASAPI parity (silent open streams like opencode no longer mute your microphone); and adds multilingual Arabic/English/German sleep/hide/appear voice commands plus full Gemini Live sleep tool execution.</p>
+      </description>
+    </release>
     <release version="0.2.6" date="2026-12-30">
       <description>
         <p>Adds a strict cross-OS single-instance process guard (preventing duplicate Jarvis processes, double voices, and duplicate floating HUDs while releasing cleanly on Update and Restart), true hardware-drain acoustic echo gating with a 750 ms post-playback tail and outbound frame guard (stopping Jarvis from ever hearing or replying to itself even with Screen Audio Listening enabled), persistent floating HUD hide (errors no longer re-spawn a dismissed red orb), single-voice exclusivity during Gemini Live, reliable consecutive hide/sleep voice shortcuts, and improved quiet-microphone wake sensitivity.</p>
