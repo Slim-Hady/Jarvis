@@ -40,3 +40,28 @@
   2. Expose `config.thinking_level` (`"minimal"` | `"low"` | `"medium"` | `"high"`, default `"low"`) in Settings → Models and map it to UPPERCASE `thinkingLevel` on `gemini-live-1` and `reasoning_effort` on REST reasoning models.
   3. In `agent.rs` `BrowserNavigate`, measure screen pixel diff around `Ctrl+L` + typing; if `< 1.2%` changed (e.g., Jarvis window had focus instead of Firefox), automatically fall back to `open_browser_tab` so the target profile/page always opens truthfully.
 - **Why:** Eliminates random red-orb session crashes, prevents false `"Navigated active tab"` reports when Jarvis is focused, and lets users tune speed vs deep reasoning directly.
+
+## ADR-LV-10: True Hardware-Drain Acoustic Echo Gating & Single-Voice Exclusivity
+- **Decision:**
+  1. **Hardware-Drain Playback Gate (`streaming_out.rs`):** Track real sink
+     liveness (`active_flag`, held `true` until `paplay`/`pw-play`/`aplay`/WASAPI
+     `finish()` actually drains the speaker buffer) plus `finished_at_ms` stamped
+     when hardware playback exits. Suppress outbound Live mic PCM while
+     `active_flag` is `true` **and** for `750 ms` after playback finishes—both
+     at capture ingress (`push_mic_chunk` / `standalone_mic`) and right before
+     `ws_write.send(AudioPcm16)` so queued channel frames cannot leak.
+  2. **Independent of `listen_to_desktop_audio`:** Turning ON `"Listen to screen /
+     recording audio"` allows external apps/videos to be heard, while Jarvis's
+     own speaker output (`StreamingPcmOutput` and `AudioService::PlaybackHandle`)
+     ALWAYS suppresses mic capture so Jarvis never listens to or replies to itself.
+  3. **Single-Voice Exclusivity:** While Gemini Live is active, built-in shortcuts
+     (`ShowHud`, `HideHud`, `OpenMainWindow`) and awake idle reminders never open
+     a competing second Piper/Gemini REST TTS stream; `Sleep` and `TurnOff`
+     always bypass per-turn shortcut de-duplication so `"Jarvis, sleep"` works
+     even right after `"Jarvis, hide"`.
+  4. **Low-Gain Mic Wake Sensitivity:** Lower OpenWakeWord's silence gate RMS
+     floor from `55.0` to `20.0` (int16 scale) so quiet USB mics (~40% OS gain)
+     still wake reliably while silent rooms remain `< 0.5%` CPU.
+- **Why:** Stops speaker-to-mic self-echo feedback loops completely (even when
+  screen/recording audio listening is enabled), prevents overlapping dual voices,
+  and keeps voice commands (`hide`, `sleep`) immediately responsive.

@@ -21,6 +21,7 @@ pub mod memory;
 pub mod os_util;
 pub mod providers;
 pub mod shortcuts;
+pub mod single_instance;
 pub mod state;
 pub mod updater;
 pub mod web_research;
@@ -61,6 +62,7 @@ use crate::providers::{AssistantToolCall, ProviderKind};
 use crate::shortcuts::{
     default_shortcuts, execute_external_action, BuiltinAction, ShortcutAction,
 };
+use crate::single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
 use crate::state::{
     ActivationSource, AssistantState, FsmEvent, StateEffect, StateMachine, ASSISTANT_STATE_EVENT,
 };
@@ -111,6 +113,8 @@ pub struct AppRuntime {
     desktop_audio: Arc<DesktopAudioGate>,
     ai_busy: Arc<AtomicBool>,
     is_quitting: Arc<AtomicBool>,
+    hud_dismissed: Arc<AtomicBool>,
+    single_instance: Mutex<Option<SingleInstanceGuard>>,
 }
 
 impl AppRuntime {
@@ -118,13 +122,15 @@ impl AppRuntime {
         let loaded = load_or_init_config(&paths)?;
         let initial_shortcuts = loaded.config.enabled_shortcut_phrases();
         let desktop_audio = Arc::new(DesktopAudioGate::new(loaded.config.listen_to_desktop_audio));
+        let audio = AudioService::new();
+        let tts_handle = audio.playback_handle();
         let workspaces = WorkspaceStore::new(&paths.root_dir);
         let extension_root = paths.root_dir.join("browser-bridge");
         Ok(Self {
             fsm: Mutex::new(StateMachine::new()),
             config: RwLock::new(loaded.config),
             paths,
-            audio: AudioService::new(),
+            audio,
             config_warning: RwLock::new(loaded.warning),
             audio_gate: Arc::new(AtomicU8::new(AUDIO_GATE_SLEEPING)),
             live_shortcuts: Arc::new(RwLock::new(initial_shortcuts)),
@@ -133,11 +139,55 @@ impl AppRuntime {
             workspaces,
             browser_bridge: BrowserBridge::new(extension_root),
             jobs: JobManager::new(),
-            live_voice: Arc::new(LiveVoiceManager::with_desktop_audio(Arc::clone(&desktop_audio))),
+            live_voice: Arc::new(LiveVoiceManager::with_gates(
+                Arc::clone(&desktop_audio),
+                Some(tts_handle),
+            )),
             desktop_audio,
             ai_busy: Arc::new(AtomicBool::new(false)),
             is_quitting: Arc::new(AtomicBool::new(false)),
+            hud_dismissed: Arc::new(AtomicBool::new(false)),
+            single_instance: Mutex::new(None),
         })
+    }
+
+    /// Stores and activates the process-wide single-instance guard (`D-08`).
+    pub fn set_single_instance_guard(&self, guard: SingleInstanceGuard) {
+        if let Ok(mut slot) = self.single_instance.lock() {
+            *slot = Some(guard);
+        }
+    }
+
+    pub fn attach_single_instance_app(&self, app: AppHandle) {
+        if let Ok(slot) = self.single_instance.lock() {
+            if let Some(ref guard) = *slot {
+                guard.attach_app(app);
+            }
+        }
+    }
+
+    pub fn release_single_instance(&self) {
+        if let Ok(mut slot) = self.single_instance.lock() {
+            if let Some(guard) = slot.take() {
+                guard.release();
+            }
+        }
+    }
+
+    /// Explicitly shows the floating HUD orb and clears any prior per-session dismissal (`D-08`).
+    pub fn show_floating_hud(&self, app: &AppHandle) {
+        self.hud_dismissed.store(false, Ordering::SeqCst);
+        show_companion_only(app);
+    }
+
+    /// Explicitly hides the floating HUD orb (`×` button or `"{Jarvis}, hide"`), keeping it
+    /// dismissed for the remainder of the current session and clearing any stale `Error` state (`D-08`).
+    pub fn dismiss_floating_hud(&self, app: &AppHandle) {
+        self.hud_dismissed.store(true, Ordering::SeqCst);
+        hide_companion(app);
+        if matches!(self.state_snapshot(), AssistantState::Error { .. }) {
+            let _ = self.dispatch(app, FsmEvent::Stop);
+        }
     }
 
     pub fn live_voice(&self) -> &Arc<LiveVoiceManager> {
@@ -260,7 +310,7 @@ impl AppRuntime {
 
     /// Single entry point for every FSM event in the backend.
     pub fn dispatch(&self, app: &AppHandle, event: FsmEvent) -> AssistantState {
-        let outcome = {
+        let (was_sleeping, outcome) = {
             let mut fsm = match self.fsm.lock() {
                 Ok(guard) => guard,
                 Err(_) => {
@@ -268,8 +318,14 @@ impl AppRuntime {
                     return AssistantState::Sleeping;
                 }
             };
-            fsm.apply(event)
+            let prev_sleeping = matches!(fsm.current(), AssistantState::Sleeping);
+            (prev_sleeping, fsm.apply(event))
         };
+
+        // Reset explicit HUD dismissal only when waking fresh from `Sleeping` (`D-08`).
+        if was_sleeping && matches!(outcome.state, AssistantState::Listening { .. }) {
+            self.hud_dismissed.store(false, Ordering::SeqCst);
+        }
 
         let gate = match outcome.state {
             AssistantState::Sleeping => AUDIO_GATE_SLEEPING,
@@ -294,7 +350,9 @@ impl AppRuntime {
     fn execute_effect(&self, app: &AppHandle, effect: StateEffect) {
         match effect {
             StateEffect::ShowCompanionOnly => {
-                if self.config_snapshot().floating_orb_enabled {
+                if self.config_snapshot().floating_orb_enabled
+                    && !self.hud_dismissed.load(Ordering::SeqCst)
+                {
                     show_companion_only(app);
                 }
             }
@@ -351,6 +409,8 @@ impl AppRuntime {
         text: String,
         dismiss_to_sleep: bool,
     ) -> Result<(), String> {
+        // Single-voice exclusivity (`ADR-LV-10`): never overlap Piper/REST TTS on top of Gemini Live audio.
+        self.live_voice.interrupt_playback();
         let cfg = self.config_snapshot();
         let app_start = app.clone();
         let app_done = app.clone();
@@ -433,31 +493,41 @@ impl AppRuntime {
             "executing voice shortcut"
         );
 
+        let live_active = self.live_voice.is_active();
         match &shortcut.action {
             ShortcutAction::Builtin { action } => match action {
                 BuiltinAction::ShowHud => {
-                    show_companion_only(app);
-                    if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
-                        let _ = self.speak_greeting(app, reply);
+                    self.show_floating_hud(app);
+                    if !live_active {
+                        if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
+                            let _ = self.speak_greeting(app, reply);
+                        }
                     }
                     Ok(())
                 }
                 BuiltinAction::HideHud => {
-                    hide_companion(app);
-                    if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
-                        let _ = self.speak_greeting(app, reply);
+                    self.dismiss_floating_hud(app);
+                    if !live_active {
+                        if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
+                            let _ = self.speak_greeting(app, reply);
+                        }
                     }
                     Ok(())
                 }
                 BuiltinAction::OpenMainWindow => {
                     show_main_window(app);
-                    if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
-                        let _ = self.speak_greeting(app, reply);
+                    if !live_active {
+                        if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
+                            let _ = self.speak_greeting(app, reply);
+                        }
                     }
                     Ok(())
                 }
                 BuiltinAction::Sleep => {
-                    if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
+                    if live_active {
+                        self.live_voice.stop_session(app);
+                        self.dispatch(app, FsmEvent::Stop);
+                    } else if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
                         if self.speak_with_dismiss(app, reply, true).is_err() {
                             self.dispatch(app, FsmEvent::Stop);
                         }
@@ -473,15 +543,19 @@ impl AppRuntime {
             },
             external => match execute_external_action(external) {
                 Ok(()) => {
-                    if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
-                        let _ = self.speak_greeting(app, reply);
+                    if !live_active {
+                        if let Some(reply) = cfg.format_reply(&shortcut.reply_template) {
+                            let _ = self.speak_greeting(app, reply);
+                        }
                     }
                     Ok(())
                 }
                 Err(err) => {
                     warn!(target: "jarvis::shortcuts", id = %shortcut.id, error = %err, "shortcut action failed");
-                    let spoken_err = format!("Sorry, I could not run {}.", shortcut.name);
-                    let _ = self.speak_greeting(app, spoken_err);
+                    if !live_active {
+                        let spoken_err = format!("Sorry, I could not run {}.", shortcut.name);
+                        let _ = self.speak_greeting(app, spoken_err);
+                    }
                     Err(err)
                 }
             },
@@ -538,6 +612,9 @@ impl AppRuntime {
 
                     if elapsed >= threshold {
                         runtime.touch_activity();
+                        if runtime.live_voice.is_active() {
+                            continue;
+                        }
                         let reminder = cfg.format_awake_reminder();
                         info!(
                             target: "jarvis::runtime",
@@ -612,8 +689,12 @@ impl AppRuntime {
             *live = next.enabled_shortcut_phrases();
         }
 
-        if next.floating_orb_enabled != previous.floating_orb_enabled && !next.floating_orb_enabled {
-            hide_companion(app);
+        if next.floating_orb_enabled != previous.floating_orb_enabled {
+            if next.floating_orb_enabled {
+                self.hud_dismissed.store(false, Ordering::SeqCst);
+            } else {
+                hide_companion(app);
+            }
         }
 
         if next.live_screen_vision != previous.live_screen_vision {
@@ -1019,7 +1100,7 @@ impl AppRuntime {
         Ok(())
     }
 
-    /// Cleanly halts all background threads and returns state to `Sleeping`.
+    /// Cleanly halts all background threads, releases the single-instance lock, and returns state to `Sleeping`.
     pub fn shutdown(&self, app: &AppHandle) {
         self.live_voice.stop_session(app);
         self.jobs.cancel_active();
@@ -1027,6 +1108,7 @@ impl AppRuntime {
         self.reminder_stop.store(true, Ordering::SeqCst);
         self.audio.shutdown();
         let _ = self.dispatch(app, FsmEvent::Stop);
+        self.release_single_instance();
     }
 }
 
@@ -1317,11 +1399,11 @@ async fn execute_verified_turn_actions(
                 info_readouts.push(info);
             }
             AssistantToolCall::ShowHud => {
-                show_companion_only(&app_handle);
+                runtime.show_floating_hud(&app_handle);
                 executed_summaries.push("Shown floating HUD orb".to_string());
             }
             AssistantToolCall::HideHud => {
-                hide_companion(&app_handle);
+                runtime.dismiss_floating_hud(&app_handle);
                 executed_summaries.push("Hidden floating HUD orb".to_string());
             }
             AssistantToolCall::OpenMainWindow => {
@@ -1449,9 +1531,20 @@ pub fn run() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     init_tracing();
 
+    // Enforce strict single-instance execution across Windows & Linux (`D-08`) BEFORE
+    // creating any tray icon, WebView window, or microphone stream.
+    let instance_guard = match SingleInstanceGuard::acquire() {
+        SingleInstanceOutcome::Acquired(guard) => Some(guard),
+        SingleInstanceOutcome::AlreadyRunning => return,
+        SingleInstanceOutcome::Unavailable => None,
+    };
+
     let paths = AppPaths::resolve_default();
     let runtime = AppRuntime::bootstrap(paths.clone())
         .expect("failed to initialize Jarvis configuration and asset directories");
+    if let Some(guard) = instance_guard {
+        runtime.set_single_instance_guard(guard);
+    }
 
     info!(
         target: "jarvis::lifecycle",
@@ -1466,6 +1559,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
             let runtime = handle.state::<AppRuntime>();
+            runtime.attach_single_instance_app(handle.clone());
             let cfg = runtime.config_snapshot();
 
             configure_floating_orb_window(handle);

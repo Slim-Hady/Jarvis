@@ -58,3 +58,26 @@ All design decisions agreed for the `core-fsm` module (`src-tauri/src/{state,con
 ## D-07: Zero Secrets in `config.json` (`FR-23`)
 - **Decision:** `config.json` stores only non-sensitive settings and everyday
   defaults. API keys and tokens are forbidden in `config.json` and logs.
+
+## D-08: Cross-OS Single-Instance Guard & Respectful Floating HUD Lifecycle (`FR-35`, `FR-41`)
+- **Decision:**
+  1. **Strict Single-Instance Enforcement (`src-tauri/src/single_instance.rs`):**
+     At process startup (before creating windows, tray icons, or audio capture),
+     Jarvis binds a loopback-only control guard (`127.0.0.1:47893`) with an
+     explicit protocol handshake (`JARVIS_SHOW` → `JARVIS_OK` /
+     `JARVIS_RESTARTING`). Launching a second instance on Windows or Linux
+     immediately focuses the existing main window and exits with code `0`.
+     During `shutdown()` and `Update & Restart`, the guard releases the port
+     synchronously before spawning the new binary so restarts hand over cleanly
+     with zero race conditions.
+  2. **Never Auto-Spawn Floating HUD on Errors & Respect Explicit Hide:**
+     `FsmEvent::Fault` emits `AssistantState::Error` without emitting
+     `StateEffect::ShowCompanionOnly`, preventing a dismissed red HUD from
+     reappearing repeatedly. Clicking `×` (`hide_floating_orb`) or saying
+     `"{Jarvis}, hide"` immediately unmaps (`hide()`) and destroys the floating
+     orb, marks `hud_dismissed = true` for the current awake session (cleared
+     only on explicit `ShowHud` / fresh wake from `Sleeping`), and clears any
+     stale `Error` state back to `Sleeping`.
+- **Why:** Eliminates duplicate Jarvis instances (which caused double voices,
+  double HUDs, and cross-instance speaker feedback loops) and ensures dismissing
+  the floating HUD always stays dismissed.

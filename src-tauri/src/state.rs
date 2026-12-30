@@ -404,10 +404,7 @@ impl StateMachine {
                 TransitionOutcome {
                     changed: true,
                     state: next.clone(),
-                    effects: vec![
-                        StateEffect::ShowCompanionOnly,
-                        StateEffect::EmitState(next),
-                    ],
+                    effects: vec![StateEffect::EmitState(next)],
                 }
             }
         }
@@ -549,6 +546,19 @@ mod tests {
         assert!(recovered
             .effects
             .contains(&StateEffect::SpeakGreeting("Hey, Sir, how are you doing?".to_string())));
+    }
+
+    #[test]
+    fn fsm_fault_does_not_auto_spawn_floating_hud() {
+        let mut fsm = StateMachine::new();
+        let fault = fsm.apply(FsmEvent::Fault("Socket drop".to_string()));
+        assert!(matches!(fault.state, AssistantState::Error { .. }));
+        assert!(!fault.effects.contains(&StateEffect::ShowCompanionOnly));
+        assert!(fault
+            .effects
+            .contains(&StateEffect::EmitState(AssistantState::Error {
+                message: "Socket drop".to_string(),
+            })));
     }
 
     #[test]

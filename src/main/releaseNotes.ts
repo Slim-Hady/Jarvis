@@ -4,6 +4,28 @@ export interface ReleaseHighlight {
 }
 
 const VERSION_HIGHLIGHTS: Record<string, ReleaseHighlight[]> = {
+  "0.2.6": [
+    {
+      title: "Strict Single-Instance Guard (No More Duplicate Jarvis or Double Voices)",
+      detail:
+        "Only one Jarvis instance can ever run at a time on Windows and Linux. Re-launching focuses the existing window instead of spawning a second floating HUD or second voice, and Update & Restart hands over cleanly.",
+    },
+    {
+      title: "Zero Self-Echo Feedback Loop (Even with Screen Audio Listening On)",
+      detail:
+        "Jarvis now tracks actual OS speaker drain completion plus a 750 ms acoustic echo tail and blocks queued mic frames while speaking — so Jarvis never hears or replies to its own voice, even with open speakers or Screen Audio Listening enabled.",
+    },
+    {
+      title: "Floating HUD Stays Hidden & Instant Sleep/Hide Shortcuts",
+      detail:
+        "Errors no longer re-spawn a dismissed red floating HUD, clicking × or saying 'Jarvis, hide' unmaps the orb immediately and keeps it hidden, and 'Jarvis, sleep' works right after 'Jarvis, hide'.",
+    },
+    {
+      title: "Single-Voice Exclusivity & Better Quiet-Mic Wake Sensitivity",
+      detail:
+        "Built-in shortcuts and reminders never play a second competing TTS stream while Gemini Live is active, and OpenWakeWord wakes reliably even at ~40% OS mic gain while keeping standby CPU under 0.5%.",
+    },
+  ],
   "0.2.5": [
     {
       title: "Model Thinking Level Control (Minimal / Low / Medium / High)",

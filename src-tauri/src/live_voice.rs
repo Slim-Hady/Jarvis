@@ -28,6 +28,7 @@ use crate::agent::{execute_live_tool_call, AgentHooks, TabSpamGuard};
 use crate::audio::capture::MicCaptureStream;
 use crate::audio::desktop_audio::DesktopAudioGate;
 use crate::audio::streaming_out::{f32_to_pcm16_le, StreamingPcmOutput};
+use crate::audio::tts::PlaybackHandle;
 use crate::computer_control::{capture_live_screen_jpeg_with_thumb, compute_frame_diff_pct};
 use crate::config::AppConfig;
 use crate::desktop::DesktopContext;
@@ -113,6 +114,7 @@ pub struct LiveVoiceManager {
     connected: Arc<AtomicBool>,
     next_session_id: AtomicU64,
     desktop_audio: Arc<DesktopAudioGate>,
+    tts_playback: Option<PlaybackHandle>,
 }
 
 impl Default for LiveVoiceManager {
@@ -123,17 +125,32 @@ impl Default for LiveVoiceManager {
 
 impl LiveVoiceManager {
     pub fn new() -> Self {
-        Self::with_desktop_audio(Arc::new(DesktopAudioGate::new(false)))
+        Self::with_gates(Arc::new(DesktopAudioGate::new(false)), None)
     }
 
     pub fn with_desktop_audio(desktop_audio: Arc<DesktopAudioGate>) -> Self {
+        Self::with_gates(desktop_audio, None)
+    }
+
+    pub fn with_gates(
+        desktop_audio: Arc<DesktopAudioGate>,
+        tts_playback: Option<PlaybackHandle>,
+    ) -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         Self {
             session: Mutex::new(None),
             connected: Arc::new(AtomicBool::new(false)),
             next_session_id: AtomicU64::new(1),
             desktop_audio,
+            tts_playback,
         }
+    }
+
+    fn is_other_tts_playing(&self) -> bool {
+        self.tts_playback
+            .as_ref()
+            .map(|p| p.is_playing_or_echo_tail())
+            .unwrap_or(false)
     }
 
     /// Clears the stored session entry if it still matches `session_id` (prevents stale zombie sessions).
@@ -207,9 +224,13 @@ impl LiveVoiceManager {
         let Some(ref sess) = *guard else {
             return false;
         };
-        // Pause outbound mic forwarding during speaker playback + 180 ms echo decay
-        // OR while another desktop app/recording is playing audio and `listen_to_desktop_audio == false`.
-        if sess.audio_out.is_playing_or_echo_tail() || self.desktop_audio.should_suppress_mic() {
+        // Pause outbound mic forwarding during Jarvis's OWN speaker playback (+ 750 ms echo decay,
+        // ALWAYS enforced even when `listen_to_desktop_audio == true`!) OR while another desktop
+        // app/recording is playing audio and `listen_to_desktop_audio == false` (`ADR-LV-10`).
+        if sess.audio_out.is_playing_or_echo_tail()
+            || self.is_other_tts_playing()
+            || self.desktop_audio.should_suppress_mic()
+        {
             return true;
         }
         if self.connected.load(Ordering::SeqCst) {
@@ -292,6 +313,7 @@ impl LiveVoiceManager {
             let conn_clone = Arc::clone(&connected_flag);
             let out_clone = Arc::clone(&audio_out);
             let desktop_audio_clone = Arc::clone(&self.desktop_audio);
+            let tts_clone = self.tts_playback.clone();
 
             let _ = std::thread::Builder::new()
                 .name("jarvis-live-ptt-mic".to_string())
@@ -299,8 +321,13 @@ impl LiveVoiceManager {
                     while !stop_clone.load(Ordering::SeqCst) {
                         match mic_rx.recv_timeout(Duration::from_millis(120)) {
                             Ok(chunk) => {
+                                let other_tts = tts_clone
+                                    .as_ref()
+                                    .map(|p| p.is_playing_or_echo_tail())
+                                    .unwrap_or(false);
                                 if conn_clone.load(Ordering::SeqCst)
                                     && !out_clone.is_playing_or_echo_tail()
+                                    && !other_tts
                                     && !desktop_audio_clone.should_suppress_mic()
                                 {
                                     let pcm = f32_to_pcm16_le(&chunk);
@@ -387,6 +414,8 @@ impl LiveVoiceManager {
 
         // Spawn main bidirectional WebSocket session loop.
         let ws_cmd_tx = cmd_tx;
+        let ws_desktop_audio = Arc::clone(&self.desktop_audio);
+        let ws_tts_playback = self.tts_playback.clone();
         tauri::async_runtime::spawn(async move {
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             run_live_ws_session(
@@ -402,6 +431,8 @@ impl LiveVoiceManager {
                 screen_vision_flag,
                 connected_flag,
                 audio_out,
+                ws_desktop_audio,
+                ws_tts_playback,
             )
             .await;
         });
@@ -702,11 +733,15 @@ fn is_fatal_live_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     lower.contains("401")
         || lower.contains("403")
+        || lower.contains("429")
         || lower.contains("1007")
         || lower.contains("1008")
         || lower.contains("api key")
         || lower.contains("permission_denied")
         || lower.contains("invalid argument")
+        || lower.contains("exceeded your current quota")
+        || lower.contains("resource_exhausted")
+        || lower.contains("billing details")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -723,6 +758,8 @@ async fn run_live_ws_session(
     screen_vision_flag: Arc<AtomicBool>,
     connected_flag: Arc<AtomicBool>,
     audio_out: Arc<StreamingPcmOutput>,
+    desktop_audio: Arc<DesktopAudioGate>,
+    tts_playback: Option<PlaybackHandle>,
 ) {
     let _cleanup_guard = SessionCleanupGuard {
         app: app.clone(),
@@ -942,7 +979,7 @@ async fn run_live_ws_session(
         let turn_tool_summaries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let tab_guard = Arc::new(Mutex::new(TabSpamGuard::new()));
         let mut spoke_this_turn = false;
-        let mut triggered_shortcut_this_turn = false;
+        let mut last_triggered_shortcut_id: Option<String> = None;
         let mut drain_poll = tokio::time::interval(Duration::from_millis(120));
         drain_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut waiting_playback_drain = false;
@@ -969,6 +1006,18 @@ async fn run_live_ws_session(
                     let Some(cmd) = maybe_cmd else { break };
                     match cmd {
                         OutboundCmd::AudioPcm16(pcm) => {
+                            // Double-check echo gates right before WebSocket write so frames
+                            // already queued in `cmd_rx` when Jarvis started speaking never leak (`ADR-LV-10`).
+                            let other_tts = tts_playback
+                                .as_ref()
+                                .map(|p| p.is_playing_or_echo_tail())
+                                .unwrap_or(false);
+                            if audio_out.is_playing_or_echo_tail()
+                                || other_tts
+                                || desktop_audio.should_suppress_mic()
+                            {
+                                continue;
+                            }
                             let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
                             let frame = json!({
                                 "realtimeInput": {
@@ -1130,24 +1179,41 @@ async fn run_live_ws_session(
                     rt.touch_activity();
 
                     // Check built-in local lifecycle shortcuts (`Sleep`, `Turn Off`, `Appear`, `Hide`).
+                    // Match both the full accumulated transcript AND the trailing 4 words so saying
+                    // "Jarvis, hide" followed by "Jarvis, sleep" BOTH execute immediately (`ADR-LV-10`).
                     let mut matched_shortcut = false;
-                    if !triggered_shortcut_this_turn {
-                        let live_cfg = rt.config_snapshot();
-                        let shortcuts: Vec<(String, String)> = live_cfg
-                            .enabled_shortcut_phrases()
-                            .into_iter()
-                            .filter(|(id, _)| {
-                                matches!(
-                                    id.as_str(),
-                                    BUILTIN_SLEEP_ID
-                                        | BUILTIN_TURN_OFF_ID
-                                        | BUILTIN_APPEAR_ID
-                                        | BUILTIN_HIDE_ID
-                                )
-                            })
-                            .collect();
-                        if let Some(matched_id) = match_transcript_to_shortcut(&transcript_text, &shortcuts) {
-                            triggered_shortcut_this_turn = true;
+                    let live_cfg = rt.config_snapshot();
+                    let shortcuts: Vec<(String, String)> = live_cfg
+                        .enabled_shortcut_phrases()
+                        .into_iter()
+                        .filter(|(id, _)| {
+                            matches!(
+                                id.as_str(),
+                                BUILTIN_SLEEP_ID
+                                    | BUILTIN_TURN_OFF_ID
+                                    | BUILTIN_APPEAR_ID
+                                    | BUILTIN_HIDE_ID
+                            )
+                        })
+                        .collect();
+                    let tail_phrase: String = transcript_text
+                        .split_whitespace()
+                        .rev()
+                        .take(4)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let maybe_matched = match_transcript_to_shortcut(&tail_phrase, &shortcuts)
+                        .or_else(|| match_transcript_to_shortcut(&transcript_text, &shortcuts));
+                    if let Some(matched_id) = maybe_matched {
+                        let is_lifecycle = matched_id == BUILTIN_SLEEP_ID
+                            || matched_id == BUILTIN_TURN_OFF_ID;
+                        let already_fired =
+                            last_triggered_shortcut_id.as_deref() == Some(matched_id.as_str());
+                        if is_lifecycle || !already_fired {
+                            last_triggered_shortcut_id = Some(matched_id.clone());
                             matched_shortcut = true;
                             info!(target: "jarvis::live", shortcut_id = %matched_id, transcript = %transcript_text, "matched built-in shortcut during Live Voice");
                             let _ = app.emit(
@@ -1346,7 +1412,7 @@ async fn run_live_ws_session(
                         waiting_playback_drain = true;
                     }
                     spoke_this_turn = false;
-                    triggered_shortcut_this_turn = false;
+                    last_triggered_shortcut_id = None;
 
                     let heard = current_user_transcript.trim().to_string();
                     if !heard.is_empty() {
@@ -1494,6 +1560,8 @@ mod tests {
             setup.pointer("/setup/generationConfig/thinkingConfig/thinkingLevel").and_then(Value::as_str),
             Some("LOW")
         );
+        assert!(is_fatal_live_error("You exceeded your current quota, please check your plan and billing details."));
+        assert!(!is_fatal_live_error("socket closed by server"));
         let sys_text = setup
             .pointer("/setup/systemInstruction/parts/0/text")
             .and_then(Value::as_str)

@@ -29,8 +29,8 @@ const EMB_DIM: usize = 96;
 const EMB_WINDOW_FRAMES: usize = 16;
 const DEFAULT_THRESHOLD: f32 = 0.22;
 const COOLDOWN_STEPS: u32 = 16; // ~1.3s refractory period after a match
-/// Sensitive silence floor in int16 scale (~0.0017 normalized — catches soft whispers).
-const SILENCE_RMS_INT16: f32 = 55.0;
+/// Sensitive silence floor in int16 scale (~0.0006 normalized — catches whispers even at 40% OS mic gain).
+const SILENCE_RMS_INT16: f32 = 20.0;
 /// Run full ONNX pipeline for 25 trailing silent steps (~2.0 s) after speech before sleeping (`ADR-VP-14`).
 const SILENCE_HANGOVER_STEPS: u32 = 25;
 

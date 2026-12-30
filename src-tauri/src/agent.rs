@@ -34,7 +34,8 @@ use crate::providers::{
     AssistantToolCall,
 };
 use crate::web_research::{fetch_url_text, format_search_results_for_agent, search_web};
-use crate::window::{hide_companion, show_companion_only, show_main_window};
+use tauri::Manager;
+use crate::window::show_main_window;
 use crate::workspaces::{history_to_chat_messages, WorkspaceDetail, WorkspaceStore};
 
 pub const MAX_AUTONOMOUS_STEPS: usize = 15;
@@ -1552,7 +1553,7 @@ async fn execute_single_tool(
         }
 
         AssistantToolCall::ShowHud => {
-            show_companion_only(&hooks.app);
+            hooks.app.state::<crate::AppRuntime>().show_floating_hud(&hooks.app);
             Ok(ToolExecutionOutput {
                 summary: "Shown floating HUD orb".to_string(),
                 observation: "Floating HUD orb is now visible.".to_string(),
@@ -1561,7 +1562,7 @@ async fn execute_single_tool(
         }
 
         AssistantToolCall::HideHud => {
-            hide_companion(&hooks.app);
+            hooks.app.state::<crate::AppRuntime>().dismiss_floating_hud(&hooks.app);
             Ok(ToolExecutionOutput {
                 summary: "Hidden floating HUD orb".to_string(),
                 observation: "Floating HUD orb is now hidden.".to_string(),

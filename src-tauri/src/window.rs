@@ -477,17 +477,18 @@ pub fn show_companion_only(app: &AppHandle) {
     });
 }
 
-/// Destroys the optional floating HUD orb window (`companion`) to immediately release
-/// its WebKit WebView process (~250 MB RAM) back to the OS.
+/// Immediately hides and destroys the optional floating HUD orb window (`companion`)
+/// so Wayland layer-shell unmaps it in `< 1 ms` and WebKit RAM (~250 MB) is freed.
 pub fn hide_companion(app: &AppHandle) {
     let app_main = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(companion) = app_main.get_webview_window(COMPANION_WINDOW_LABEL) {
+            let _ = companion.hide();
             if let Err(err) = companion.destroy() {
                 warn!(target: "jarvis::window", error = %err, "failed to destroy floating orb window");
             }
             crate::os_util::trim_process_heap();
-            debug!(target: "jarvis::window", "floating HUD orb destroyed (WebView RAM freed)");
+            debug!(target: "jarvis::window", "floating HUD orb hidden and destroyed (WebView RAM freed)");
         }
     });
 }

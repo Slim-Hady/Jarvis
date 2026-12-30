@@ -28,6 +28,11 @@
   <url type="homepage">https://github.com/Slim-Hady/Jarvis</url>
   <url type="bugtracker">https://github.com/Slim-Hady/Jarvis/issues</url>
   <releases>
+    <release version="0.2.6" date="2026-12-30">
+      <description>
+        <p>Adds a strict cross-OS single-instance process guard (preventing duplicate Jarvis processes, double voices, and duplicate floating HUDs while releasing cleanly on Update and Restart), true hardware-drain acoustic echo gating with a 750 ms post-playback tail and outbound frame guard (stopping Jarvis from ever hearing or replying to itself even with Screen Audio Listening enabled), persistent floating HUD hide (errors no longer re-spawn a dismissed red orb), single-voice exclusivity during Gemini Live, reliable consecutive hide/sleep voice shortcuts, and improved quiet-microphone wake sensitivity.</p>
+      </description>
+    </release>
     <release version="0.2.5" date="2026-12-30">
       <description>
         <p>Adds user-selectable model Thinking Level (Minimal, Low, Medium, High), seamless Gemini Live auto-reconnect on GoAway or socket drops, reliable BrowserNavigate pixel-diff fallback when Firefox is unfocused, dynamic OS default microphone tracking with live device name, Wake Word enabled by default with auto-start after pack install, and an OpenWakeWord silence energy gate dropping standby CPU below 0.5%.</p>

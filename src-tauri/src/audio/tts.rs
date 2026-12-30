@@ -452,6 +452,25 @@ impl PlaybackHandle {
         Self::default()
     }
 
+    /// Returns `true` while Piper/Gemini REST TTS is actively playing on speakers OR within
+    /// the `750 ms` post-playback acoustic echo decay window (`ADR-LV-10`).
+    pub fn is_playing_or_echo_tail(&self) -> bool {
+        if self
+            .active_sink
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        self.last_played_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|t| t.elapsed() < Duration::from_millis(750))
+            .unwrap_or(false)
+    }
+
     /// Immediately stops any in-flight speech playback (< 50 ms halt).
     pub fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);

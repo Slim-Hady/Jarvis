@@ -25,7 +25,7 @@ use crate::providers::{
 };
 use crate::state::{ActivationSource, AssistantState, FsmEvent};
 use crate::window::{
-    get_orb_geometry as read_orb_geometry, hide_companion, move_floating_orb_by as move_orb_by,
+    get_orb_geometry as read_orb_geometry, move_floating_orb_by as move_orb_by,
     open_folder_in_file_manager, save_orb_geometry as persist_orb_geometry,
     set_floating_orb_size as resize_orb, show_main_window, shutdown_app, OrbGeometry,
 };
@@ -297,9 +297,9 @@ pub fn save_orb_geometry(app: AppHandle) -> Result<OrbGeometry, String> {
 }
 
 #[tauri::command]
-pub fn hide_floating_orb(app: AppHandle) {
+pub fn hide_floating_orb(app: AppHandle, runtime: State<'_, AppRuntime>) {
     info!(target: "jarvis::ipc", "command: hide_floating_orb");
-    hide_companion(&app);
+    runtime.dismiss_floating_hud(&app);
 }
 
 #[tauri::command]

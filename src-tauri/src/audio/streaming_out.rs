@@ -17,6 +17,12 @@ use tracing::{debug, warn};
 
 pub const LIVE_OUTPUT_SAMPLE_RATE: u32 = 24_000;
 const BYTES_PER_SECOND: u64 = (LIVE_OUTPUT_SAMPLE_RATE as u64) * 2; // 16-bit mono = 48,000 B/s
+/// Post-playback acoustic echo-decay tail (`ADR-LV-10`): covers speaker reverb +
+/// PipeWire/WASAPI DAC drain + `parec` (40 ms) + 100 ms mic chunker so Jarvis never
+/// hears its own voice tail even with open speakers or `listen_to_desktop_audio = true`.
+const ECHO_TAIL_MS: u64 = 750;
+/// Startup buffer pad added when opening a cold OS audio sink (`paplay`/WASAPI).
+const COLD_SINK_PAD_MS: u64 = 160;
 
 enum SinkCmd {
     Pcm(Vec<u8>),
@@ -54,6 +60,7 @@ pub struct StreamingPcmOutput {
     active_flag: Arc<AtomicBool>,
     interrupt_gen: Arc<AtomicU64>,
     drain_until_ms: Arc<AtomicU64>,
+    finished_at_ms: Arc<AtomicU64>,
     epoch: Instant,
     join: Option<JoinHandle<()>>,
 }
@@ -64,15 +71,17 @@ impl StreamingPcmOutput {
         let active_flag = Arc::new(AtomicBool::new(false));
         let interrupt_gen = Arc::new(AtomicU64::new(0));
         let drain_until_ms = Arc::new(AtomicU64::new(0));
+        let finished_at_ms = Arc::new(AtomicU64::new(0));
         let epoch = Instant::now();
 
         let worker_active = Arc::clone(&active_flag);
         let worker_gen = Arc::clone(&interrupt_gen);
+        let worker_finished = Arc::clone(&finished_at_ms);
 
         let join = thread::Builder::new()
             .name("jarvis-live-pcm-out".to_string())
             .spawn(move || {
-                run_streaming_sink_worker(rx, worker_active, worker_gen);
+                run_streaming_sink_worker(rx, worker_active, worker_gen, worker_finished, epoch);
             })
             .map_err(|e| format!("Failed to spawn 24 kHz PCM output thread: {e}"))?;
 
@@ -81,6 +90,7 @@ impl StreamingPcmOutput {
             active_flag,
             interrupt_gen,
             drain_until_ms,
+            finished_at_ms,
             epoch,
             join: Some(join),
         })
@@ -94,8 +104,14 @@ impl StreamingPcmOutput {
         let chunk_ms = ((bytes.len() as u64) * 1000) / BYTES_PER_SECOND;
         let now_ms = self.epoch.elapsed().as_millis() as u64;
         let prev = self.drain_until_ms.load(Ordering::SeqCst);
-        let next = prev.max(now_ms).saturating_add(chunk_ms.max(20));
+        let base = if prev <= now_ms {
+            now_ms.saturating_add(COLD_SINK_PAD_MS)
+        } else {
+            prev
+        };
+        let next = base.saturating_add(chunk_ms.max(20));
         self.drain_until_ms.store(next, Ordering::SeqCst);
+        self.finished_at_ms.store(0, Ordering::SeqCst);
         self.active_flag.store(true, Ordering::SeqCst);
         let _ = self.tx.send(SinkCmd::Pcm(bytes));
     }
@@ -109,19 +125,33 @@ impl StreamingPcmOutput {
     pub fn interrupt(&self) {
         self.interrupt_gen.fetch_add(1, Ordering::SeqCst);
         self.drain_until_ms.store(0, Ordering::SeqCst);
-        self.active_flag.store(false, Ordering::SeqCst);
+        let now_ms = self.epoch.elapsed().as_millis() as u64;
+        if self.active_flag.swap(false, Ordering::SeqCst) {
+            self.finished_at_ms.store(now_ms, Ordering::SeqCst);
+        }
         let _ = self.tx.try_send(SinkCmd::Interrupt);
     }
 
-    /// Returns true while audio is actively playing or within the `180 ms` speaker echo decay window.
+    /// Returns `true` while OS audio playback is still active/draining OR within the
+    /// `750 ms` acoustic echo-decay window after speaker playback finishes (`ADR-LV-10`).
     pub fn is_playing_or_echo_tail(&self) -> bool {
+        if self.active_flag.load(Ordering::SeqCst) {
+            return true;
+        }
         let now_ms = self.epoch.elapsed().as_millis() as u64;
         let until = self.drain_until_ms.load(Ordering::SeqCst);
-        until > 0 && now_ms < until.saturating_add(180)
+        if until > 0 && now_ms < until.saturating_add(ECHO_TAIL_MS) {
+            return true;
+        }
+        let finished = self.finished_at_ms.load(Ordering::SeqCst);
+        finished > 0 && now_ms < finished.saturating_add(ECHO_TAIL_MS)
     }
 
-    /// Returns true while real audio is still draining through the speaker.
+    /// Returns `true` while real audio is still actively draining through the OS speaker sink.
     pub fn is_actively_draining(&self) -> bool {
+        if self.active_flag.load(Ordering::SeqCst) {
+            return true;
+        }
         let now_ms = self.epoch.elapsed().as_millis() as u64;
         let until = self.drain_until_ms.load(Ordering::SeqCst);
         until > 0 && now_ms < until
@@ -150,6 +180,8 @@ fn run_streaming_sink_worker(
     rx: mpsc::Receiver<SinkCmd>,
     active_flag: Arc<AtomicBool>,
     interrupt_gen: Arc<AtomicU64>,
+    finished_at_ms: Arc<AtomicU64>,
+    epoch: Instant,
 ) {
     let mut sink: Option<PlatformLiveSink> = None;
     let mut seen_audio_in_turn = false;
@@ -179,6 +211,7 @@ fn run_streaming_sink_worker(
                         Ok(s) => sink = Some(s),
                         Err(err) => {
                             warn!(target: "jarvis::live_audio", error = %err, "failed to open 24 kHz live audio sink");
+                            finished_at_ms.store(epoch.elapsed().as_millis() as u64, Ordering::SeqCst);
                             active_flag.store(false, Ordering::SeqCst);
                             continue;
                         }
@@ -201,8 +234,10 @@ fn run_streaming_sink_worker(
             Ok(SinkCmd::EndTurn) => {
                 seen_audio_in_turn = false;
                 if let Some(s) = sink.take() {
+                    // Wait for real OS hardware playback drain before opening the mic again.
                     s.finish();
                 }
+                finished_at_ms.store(epoch.elapsed().as_millis() as u64, Ordering::SeqCst);
                 active_flag.store(false, Ordering::SeqCst);
             }
             Ok(SinkCmd::Interrupt) => {
@@ -214,10 +249,12 @@ fn run_streaming_sink_worker(
                 // Drain any pending stale Pcm commands already sitting in the queue.
                 while let Ok(cmd) = rx.try_recv() {
                     if matches!(cmd, SinkCmd::Shutdown) {
+                        finished_at_ms.store(epoch.elapsed().as_millis() as u64, Ordering::SeqCst);
                         active_flag.store(false, Ordering::SeqCst);
                         return;
                     }
                 }
+                finished_at_ms.store(epoch.elapsed().as_millis() as u64, Ordering::SeqCst);
                 active_flag.store(false, Ordering::SeqCst);
             }
             Ok(SinkCmd::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -231,6 +268,7 @@ fn run_streaming_sink_worker(
                 // Idle timeout: close sink cleanly so audio device isn't held while silent.
                 if let Some(s) = sink.take() {
                     s.finish();
+                    finished_at_ms.store(epoch.elapsed().as_millis() as u64, Ordering::SeqCst);
                 }
                 seen_audio_in_turn = false;
                 active_flag.store(false, Ordering::SeqCst);
@@ -492,5 +530,24 @@ mod tests {
         assert_eq!(i16::from_le_bytes([bytes[2], bytes[3]]), 32767);
         assert_eq!(i16::from_le_bytes([bytes[4], bytes[5]]), -32767);
         assert_eq!(i16::from_le_bytes([bytes[6], bytes[7]]), 32767);
+    }
+
+    #[test]
+    fn echo_tail_stays_suppressed_while_active_and_after_finish() {
+        let out = StreamingPcmOutput::start().expect("start output");
+        assert!(!out.is_playing_or_echo_tail());
+
+        // Simulate hardware sink active: must suppress mic immediately.
+        out.active_flag.store(true, Ordering::SeqCst);
+        assert!(out.is_playing_or_echo_tail());
+        assert!(out.is_actively_draining());
+
+        // Simulate hardware sink just finished draining: echo tail must remain active for ECHO_TAIL_MS.
+        let now = out.epoch.elapsed().as_millis() as u64;
+        out.finished_at_ms.store(now.max(1), Ordering::SeqCst);
+        out.active_flag.store(false, Ordering::SeqCst);
+        assert!(out.is_playing_or_echo_tail());
+
+        out.shutdown();
     }
 }

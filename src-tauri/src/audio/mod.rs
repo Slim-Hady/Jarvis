@@ -99,6 +99,12 @@ impl AudioService {
         self.mic_active.load(Ordering::SeqCst)
     }
 
+    /// Returns a thread-safe clone of the TTS playback handle so Live Voice can
+    /// suppress mic forwarding during any Piper / Gemini REST TTS playback (`ADR-LV-10`).
+    pub fn playback_handle(&self) -> PlaybackHandle {
+        self.playback.clone()
+    }
+
     /// Starts the raw 16 kHz mic capture + wake-word and awake-only voice-shortcuts loop.
     ///
     /// Gate behavior (`audio_gate`):
@@ -338,7 +344,7 @@ impl AudioService {
                                 if let Some(ref mut skws) = shortcuts_engine {
                                     skws.reset();
                                 }
-                                post_speech_cooldown = 1; // ~100 ms echo decay without clipping next utterance
+                                post_speech_cooldown = 7; // ~700 ms speaker echo decay (`ADR-LV-10`)
                                 prev_gate = gate;
                             }
 
