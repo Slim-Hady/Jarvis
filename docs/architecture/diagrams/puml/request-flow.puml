@@ -6,7 +6,7 @@ skinparam sequenceParticipantBackgroundColor #F8FAFC
 skinparam sequenceParticipantBorderColor #334155
 
 actor User
-participant "Voice & Companion" as UI
+participant "Voice & Desktop UI" as UI
 participant "Core Orchestration" as Core
 participant "Model Gateway" as AI
 participant "Safety Gate & Actions" as Exec

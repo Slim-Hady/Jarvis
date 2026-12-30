@@ -60,9 +60,9 @@ Source: [logical-data-model.puml](file:///home/mohamedhady/coding/jarvis/docs/ar
    - Only `State Coordinator (FSM)` changes assistant state (`Sleeping`,
      `Listening`, `Thinking`, `Clarifying`, `Confirming`, `Executing`,
      `Ready`, `Speaking`, `Blocked`).
-   - UI windows (`2D Companion Overlay` and `Control Workspace`) are purely
-     reactive to FSM events; they never bypass the FSM or execute OS actions
-     directly.
+   - UI windows (`Control Workspace` and optional `Floating HUD Orb`) are
+     purely reactive to FSM events; they never bypass the FSM or execute OS
+     actions directly.
 2. **Two-Path Intent Routing:**
    - **Fast Local Path (`≤ 500 ms`):** Simple unambiguous commands (open
      configured app, open URL, stop speech) skip the AI model and go straight
@@ -88,5 +88,5 @@ Source: [logical-data-model.puml](file:///home/mohamedhady/coding/jarvis/docs/ar
      grants, background jobs, paired devices.
    - **OS Secure Keyring:** hosted API keys **only**, accessed exclusively by
      `Unified Model Gateway`.
-   - **Local Asset Store:** offline KWS/STT/TTS models, language packs, 2D
-     character packs, and user skills.
+   - **Local Asset Store:** offline KWS/STT/TTS models, language packs, and
+     user skills.

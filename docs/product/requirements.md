@@ -280,41 +280,39 @@ first usable release, or `[Later]` for subsequent milestones.
   OS, and network—reporting clearly when the computer cannot be reached or
   woken.
 
-### 5.8 Companion overlay and personalization
+### 5.8 Desktop UI, floating HUD orb, and personalization
 
 - **FR-31 `[v1]`:** The system should be able to let the user customize the
   assistant's name and wake phrase (e.g., changing "Jarvis" to "Ivy") as well
   as how the assistant addresses the user (e.g., "Sir" or the user's name such
-  as "Hady" for greetings like "Hey, Hady, how can I help you?"), supporting
+  as "Hady" for greetings like "Hey, Hady, how are you doing?"), supporting
   user-defined wake phrases via custom-phrase keyword detection alongside
   built-in presets and updating UI branding/labels and conversation persona
   accordingly.
-- **FR-32 `[v1]`:** The system should be able to run in the background (with
-  system tray access) and summon only a lightweight floating 2D companion
-  overlay when activated by voice, without forcing the full desktop GUI window
-  to open unless the user requests it (e.g., for settings, chat history, or
-  activity review).
+- **FR-32 `[v1]`:** The system should be able to operate primarily as a clean
+  voice-enabled desktop application with a collapsible sidebar, and run quietly
+  in the background (system tray) when the main window is closed if background
+  mode is enabled—without forcing the full desktop GUI window open on every
+  voice interaction.
 - **FR-41 `[v1]`:** The system should be able to let the user turn background
   execution on or off from desktop app settings (including an explicit Turn Off
-  / Quit control and an optional Start on Login toggle), so that when
-  background mode is turned off or the user quits, the entire application,
-  microphone listener, and companion overlay stop completely with zero
-  background resource usage.
-- **FR-33 `[v1]`:** The system should be able to render an always-on-top,
-  transparent 2D animated companion on the user's desktop, shipping with a
-  built-in default character and allowing the user to upload, preview, and
-  select custom 2D animation/character packs.
+  / Quit control, a voice `"{assistant_name}, turn off"` command, and an
+  optional Start on Login toggle), so that when background mode is turned off
+  or the user quits/says `"{assistant_name}, turn off"`, the entire
+  application, microphone listener, and optional floating orb stop completely
+  with zero background resource usage.
+- **FR-33 `[v1]`:** The system should be able to render an interactive HUD
+  orbital core on the Home screen—complete with animated concentric rings and
+  radial voice waveform bars that react when Jarvis listens or speaks—along
+  with a collapsible sidebar so users can focus cleanly on Home or Settings.
 - **FR-34 `[v1]`:** The system should be able to visually express live system
-  states and emotions through the 2D companion—including listening, thinking
-  (thought cloud with thinking indicator), idea/success (a lamp/lightbulb
-  appearing and lighting up), no idea/failure (the lamp turning off), and
-  emotional reactions (such as happy, sad, and laughing).
-- **FR-35 `[Later]`:** The system should be able to animate the 2D companion
-  moving toward and visually interacting with target desktop icons, windows,
-  or browser elements (e.g., moving to Firefox and playing a click animation
-  while the backend launches or controls it), gracefully falling back to
-  in-place or window-edge animations when OS or compositor restrictions (such
-  as Wayland) prevent reading or setting global screen coordinates.
+  states (`sleeping`, `listening`, `thinking`, `idea`, `speaking`, `no_idea`,
+  and `error`) through the Home HUD orbital core (and the optional floating
+  desktop orb when enabled) driven directly by the backend state machine.
+- **FR-35 `[v1]`:** The system should be able to optionally show a standalone,
+  frameless, always-on-top **Floating HUD Orb** on the desktop mirroring the
+  Home HUD circle—strictly **OFF by default** and appearing on the desktop only
+  when the user explicitly turns the setting ON.
 
 ### 5.9 Coding workflows, fast routing, background tasks, and defaults
 
@@ -333,12 +331,12 @@ first usable release, or `[Later]` for subsequent milestones.
   model round-trip, falling back to the AI model for natural or complex
   requests.
 - **FR-38 `[v1]`:** The system should be able to interrupt and stop speech
-  output immediately via a companion click, UI button, or global hotkey even
+  output immediately via a HUD orb click, UI button, or global hotkey even
   while speakers are active, supporting voice barge-in when echo handling is
   available.
 - **FR-39 `[Later]`:** The system should be able to run long-running tasks
   (such as coding delegation, package installation, or large downloads) in the
-  background with live progress on the companion and activity view, allowing
+  background with live progress in the desktop app and activity view, allowing
   the user to issue quick unrelated commands without blocking or cancelling
   the active background job.
 - **FR-40 `[v1]`:** The system should be able to store an inspectable,
@@ -389,11 +387,11 @@ targets, not guarantees across all devices and networks.
 ### Include in the first usable release (`v1`)
 
 - Desktop shell with push-to-talk, opt-in wake-word activation, text input,
-  visible status, user-controlled background/tray mode (with full turn-off /
-  quit control), floating 2D animated companion overlay (default +
-  user-uploadable character packs, expressive states/emotions), and
-  customizable assistant name/wake phrase (`FR-01`–`FR-03`, `FR-17`,
-  `FR-31`–`FR-34`, `FR-41`).
+  collapsible sidebar, Home HUD orbital core with live voice waves, optional
+  opt-in floating desktop HUD orb (off by default), user-controlled
+  background/tray mode (with full turn-off / quit control), and customizable
+  assistant name/wake phrase (`FR-01`–`FR-03`, `FR-17`, `FR-31`–`FR-35`,
+  `FR-41`).
 - Windows 10, Windows 11, and broad Linux distribution support, with documented
   platform-specific setup and desktop-action behavior (`FR-08`).
 - Configurable model provider interface targeting OpenCode-connected models
@@ -425,9 +423,6 @@ targets, not guarantees across all devices and networks.
 - Hybrid coding workflows (delegating to OpenCode or falling back to local
   model + editor/terminal tools, plus on-demand line-by-line code
   walkthroughs) and non-blocking background tasks (`FR-36`, `FR-39`).
-- Interactive companion choreography that moves to desktop icons, windows, and
-  browser elements to visually "click" or interact while executing actions
-  (`FR-35`).
 - Expanded built-in skills and downloadable language/voice catalogs.
 
 ## 9. Acceptance criteria for the first release

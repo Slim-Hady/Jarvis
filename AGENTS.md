@@ -35,7 +35,7 @@ Never jump straight into coding. Follow this exact loop:
    - Record cross-cutting project decisions in `docs/decisions/`.
 4. **Implement Cleanly:**
    - Follow the approved module `implementation.md` and `decisions.md`.
-   - Keep assets (2D characters, voices, models, skills) **folder-driven and
+   - Keep assets (voices, models, skills) **folder-driven and
      swappable**—never hardcode personal assets or model choices.
 5. **Validate & Test:**
    - Run automated tests (`cargo test`, `pnpm build`, provider conformance
@@ -64,7 +64,7 @@ docs/
 ├── product/
 │   ├── requirements.md        # Functional (FR-*) & non-functional requirements
 │   ├── user-stories.md        # User stories (US-*) & traceability matrix
-│   └── ui-ux-spec.md          # Dual-surface UI & 2D companion UX spec
+│   └── ui-ux-spec.md          # Desktop app & optional floating HUD orb UX spec
 ├── architecture/
 │   ├── architecture.md        # C4 architecture index & core rules
 │   └── diagrams/
@@ -96,5 +96,5 @@ docs/
   provide an explicit full **Turn Off / Quit** path with zero lingering
   processes or mic access.
 - **Open-Source Asset Hygiene:** Ship only original/properly licensed default
-  assets in Git; personal/third-party character packs (e.g., Itachi) load from
-  the user's local `characters/` folder and are never committed to the repo.
+  assets in Git; local voice models, wake models, and custom skills load from
+  the user's local data directory and are never committed to the repo.

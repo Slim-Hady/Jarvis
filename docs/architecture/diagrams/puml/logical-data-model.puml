@@ -16,6 +16,8 @@ entity USER_PROFILE {
   user_display_name : string
   default_language : string
   background_mode_enabled : boolean
+  floating_orb_enabled : boolean
+  awake_reminder_minutes : int
   preferred_browser : string
   preferred_editor : string
   preferred_terminal : string
@@ -63,6 +65,18 @@ entity BACKGROUND_JOB {
   started_at : timestamp
 }
 
+entity VOICE_SHORTCUT {
+  * shortcut_id : id
+  --
+  name : string
+  phrase : string
+  action_type : string
+  target : string
+  reply_template : string
+  enabled : boolean
+  builtin : boolean
+}
+
 entity PAIRED_DEVICE {
   * device_id : id
   --
@@ -107,6 +121,7 @@ entity CREDENTIAL_REF {
 
 USER_PROFILE ||--o{ CONVERSATION : " owns "
 USER_PROFILE ||--o{ BACKGROUND_JOB : " runs "
+USER_PROFILE ||--o{ VOICE_SHORTCUT : " defines "
 USER_PROFILE ||--o{ PAIRED_DEVICE : " pairs "
 
 CONVERSATION ||--o{ MESSAGE : " contains "

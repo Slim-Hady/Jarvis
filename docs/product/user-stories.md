@@ -32,7 +32,7 @@ to the exact `FR-*` IDs it satisfies.
 - **Acceptance criteria:**
   - The UI clearly distinguishes listening, thinking, speaking, and error
     states.
-  - Clicking the companion, clicking Stop, or pressing the cancel hotkey
+  - Clicking the HUD orb, clicking Stop, or pressing the cancel hotkey
     immediately halts TTS playback or cancels an uncommitted in-progress task
     and reports the stopped state.
 
@@ -296,67 +296,51 @@ to the exact `FR-*` IDs it satisfies.
 
 ---
 
-## Epic 8: Companion Overlay & Personalization
+## Epic 8: Desktop UI, Floating HUD Orb & Personalization
 
 ### US-22: Customize assistant name, wake phrase, and user greeting `[v1]`
 - **FRs:** `FR-31`, `FR-40`, `FR-01`
 - **Story:** As a user, I want to rename Jarvis to a name I prefer (such as
   "Ivy"), use that name as my wake phrase, and choose how the assistant
-  addresses me (e.g., "Sir" or "Hady" → "Hey, Hady, how can I help you?"), so
+  addresses me (e.g., "Sir" or "Hady" → "Hey, Hady, how are you doing?"), so
   that the assistant feels personal to me.
 - **Acceptance criteria:**
   - Users can set a custom assistant name, wake phrase, and preferred user
     name/title in settings.
-  - Wake-word detection, UI labels, wake greeting (text now, spoken once TTS
-    is enabled), and assistant self-references reflect the chosen names.
+  - Wake-word detection, UI labels, wake greeting, and assistant
+    self-references reflect the chosen names.
 
-### US-23: Summon only the 2D companion overlay and control background running `[v1]`
+### US-23: Run quietly in background and control power completely `[v1]`
 - **FRs:** `FR-32`, `FR-41`, `FR-01`, `FR-02`
-- **Story:** As a desktop user, I want saying my wake phrase to wake only the
-  lightweight 2D companion on my screen while the full application stays in
-  the background, and I want a clear setting to turn background running ON or
-  OFF (or quit completely), so that Jarvis never runs in the background when I
-  don't want it to.
+- **Story:** As a desktop user, I want Jarvis to work as a normal desktop app
+  that runs quietly in the background tray when I close it (when enabled), and
+  I want a clear setting to turn background running ON or OFF (or quit
+  completely), so that Jarvis never runs in the background when I don't want it
+  to.
 - **Acceptance criteria:**
-  - When background mode is enabled, the app stays in the system tray and
-    voice activation wakes only the floating 2D companion without forcing the
-    full GUI window open.
-  - Clicking the companion, tray icon, or requesting settings opens the full
-    desktop GUI on demand.
-  - Users can toggle **Run in Background** and **Start on Login** in desktop
-    settings, or click **Turn Off / Quit** to completely stop the app,
-    microphone listener, and companion overlay (zero background process).
+  - When **Run in Background** is enabled, closing the desktop app hides it to
+    the system tray so voice wake-word continues working without forcing the
+    main window back open.
+  - Clicking the tray icon reopens the full desktop app on demand.
+  - Users can toggle **Run in Background** and **Start on Login** in Settings,
+    say `"{assistant_name}, turn off"`, or click **Turn Off / Quit** to
+    completely stop the app, microphone listener, and optional floating orb
+    (zero background process).
 
-### US-24: Choose or upload a 2D companion with expressive states `[v1]`
-- **FRs:** `FR-33`, `FR-34`, `FR-02`
-- **Story:** As a user, I want a floating 2D animated companion on my screen
-  (using a built-in default or my own uploaded animation pack) that visually
-  shows when it is listening, thinking, has an idea, is stuck, or reacting
-  emotionally, so that interacting with the assistant feels alive and
-  immediately readable.
+### US-24: Use a collapsible sidebar, Home HUD orb, and optional floating desktop orb `[v1]`
+- **FRs:** `FR-33`, `FR-34`, `FR-35`, `FR-02`
+- **Story:** As a user, I want a clean desktop interface with a collapsible
+  sidebar and an animated HUD orbital core with voice waves on Home—plus an
+  optional toggle in Settings to float that same orb on my desktop only when I
+  want it—so that my screen stays uncluttered by default.
 - **Acceptance criteria:**
-  - A built-in default 2D companion works out of the box.
-  - Users can upload and select custom 2D character/animation packs from the
-    full GUI settings.
-  - The companion displays distinct visual cues for listening, thinking
-    (thought cloud), idea/success (lit lamp), no idea/failure (lamp off), and
-    emotions (happy, sad, laughing).
-
-### US-25: Watch the 2D companion visually interact with apps and browser `[Later]`
-- **FRs:** `FR-35`, `FR-08`, `FR-09`, `FR-13`
-- **Story:** As a user, I want the 2D companion to move toward target apps or
-  browser elements (such as gliding to Firefox and playing a click animation)
-  while executing my request, so that I can visually follow what the assistant
-  is doing on my screen.
-- **Acceptance criteria:**
-  - When target screen coordinates are available (e.g., X11/Windows), the
-    companion moves toward the target icon or window and plays an interaction
-    animation in sync with backend execution.
-  - When target coordinates are unavailable or restricted by the OS/compositor
-    (e.g., Wayland), the companion falls back gracefully to an in-place or
-    window-edge animation without blocking the action.
-  - Visual animations never falsely indicate success if the underlying action
-    fails.
+  - Users can collapse or expand the left sidebar from inside the desktop app.
+  - The Home HUD orbital core clearly reflects live states (`sleeping`,
+    `listening`, `thinking`, `idea`, `speaking`, `no_idea`, `error`) and
+    animates voice waves when listening or speaking.
+  - The floating desktop HUD orb is **OFF by default** (`floating_orb_enabled:
+    false`); when turned ON in Settings, saying the wake phrase displays only
+    the floating orb on the desktop and hides it when dismissed or stopped.
 
 ---
 
@@ -398,8 +382,7 @@ to the exact `FR-*` IDs it satisfies.
   software) to run in the background with live progress while I can still ask
   Jarvis to do quick unrelated tasks, so that my assistant never feels frozen.
 - **Acceptance criteria:**
-  - Long-running jobs show live progress on the companion and in the activity
-    view.
+  - Long-running jobs show live progress in the desktop app and activity view.
   - The user can run quick unrelated commands (e.g., opening an app or asking
     a question) without cancelling the active background job.
 
@@ -453,7 +436,7 @@ to the exact `FR-*` IDs it satisfies.
 | `FR-32` | v1 | `US-23` |
 | `FR-33` | v1 | `US-24` |
 | `FR-34` | v1 | `US-24` |
-| `FR-35` | Later | `US-25` |
+| `FR-35` | v1 | `US-24` |
 | `FR-36` | Later | `US-26` |
 | `FR-37` | v1 | `US-27` |
 | `FR-38` | v1 | `US-02` |

@@ -6,19 +6,24 @@ All design decisions agreed for the `core-fsm` module (`src-tauri/src/{state,con
 
 ## D-01: Single Authoritative Finite State Machine in Rust
 - **Decision:** Only `core-fsm` in Rust owns and mutates `AssistantState`.
-  Both frontend windows (`companion` and `main`) are purely reactive to
-  emitted `assistant:state` IPC events.
-- **Why:** Guarantees the 2D companion animation, microphone indicator, and
-  real backend behavior can never disagree or fake a state.
+  Both frontend windows (`main` and the optional floating HUD orb) are purely
+  reactive to emitted `assistant:state` IPC events.
+- **Why:** Guarantees the Home HUD orbital core, optional floating orb,
+  microphone indicator, and real backend behavior can never disagree or fake a
+  state.
 
-## D-02: Dual-Window Lifecycle — Overlay-Only Wake (`FR-32`)
-- **Decision:** Run two Tauri windows in one binary: `main` (full Control
-  Workspace) and `companion` (transparent floating 2D character).
-- **Behavior:** Saying the wake phrase wakes **only** the `companion` window;
-  `main` stays hidden in the system tray until explicitly opened via tray,
-  companion Settings button, or hotkey.
-- **Why:** Quick voice commands should never interrupt the user's workspace
-  with a full settings window.
+## D-02: Desktop-First Lifecycle + Opt-In Floating HUD Orb (`FR-32`, `FR-35`)
+- **Decision:** Jarvis runs primarily as a desktop app (`main` Control
+  Workspace) that hides to the system tray on close when `run_in_background`
+  is enabled. The standalone floating HUD orb window (`companion`, `220 × 220`)
+  is strictly **opt-in** (`floating_orb_enabled: false` by default).
+- **Behavior:**
+  - With `floating_orb_enabled == false`: voice activation works normally in
+    the desktop app or background without spawning any floating window.
+  - With `floating_orb_enabled == true`: saying the wake phrase displays only
+    the floating HUD orb on the desktop while `main` stays hidden in the tray.
+- **Why:** Keeps the desktop completely uncluttered unless the user explicitly
+  asks to float the Home HUD circle on their desktop.
 
 ## D-03: User-Controlled Background Mode & Full Turn-Off (`FR-41`)
 - **Decision:** Provide a `run_in_background` toggle (default `true`), an
@@ -44,12 +49,11 @@ All design decisions agreed for the `core-fsm` module (`src-tauri/src/{state,con
   privacy). Push-to-Talk (`Alt+Space` default, editable in Settings) works
   independently even when wake-word is OFF.
 
-## D-06: Folder-Driven Asset Discovery (`FR-26`, `FR-33`)
+## D-06: Folder-Driven Asset Discovery (`FR-26`)
 - **Decision:** `config.rs` dynamically scans `~/.local/share/jarvis/`
-  (`%APPDATA%/jarvis/` on Windows) for `characters/`, `voices/`, and
-  `models/kws/`, and auto-seeds `characters/default-buddy/` on first run.
-- **Why:** Users can drop in new characters (e.g., Itachi) or new Piper
-  voices and switch in 1 click without touching code.
+  (`%APPDATA%/jarvis/` on Windows) for `voices/` and `models/kws/`.
+- **Why:** Users can drop in new Piper voices or wake models and switch in 1
+  click without touching code.
 
 ## D-07: Zero Secrets in `config.json` (`FR-23`)
 - **Decision:** `config.json` stores only non-sensitive settings and everyday

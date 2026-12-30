@@ -7,168 +7,109 @@ and [user-stories.md](file:///home/mohamedhady/coding/jarvis/docs/product/user-s
 
 ---
 
-## 1. Dual-Surface Architecture
+## 1. Desktop-First Architecture + Optional Floating HUD Orb
 
-Jarvis uses **two coordinated UI surfaces** backed by a single Rust runtime in
-Tauri v2:
+Jarvis is a **desktop-first voice application** backed by a single Rust runtime
+in Tauri v2, with one optional floating desktop surface:
 
-1. **Floating 2D Companion Overlay (`companion` window)**
-   - **Purpose:** Lightweight, always-on-top, frameless, transparent 2D
-     animated character that lives on the user's desktop.
-   - **Default behavior:** When Jarvis runs in the background (system tray) and
-     the user says the wake phrase (e.g., `"Hey Jarvis"` or `"Hey Ivy"`),
-     **only the companion overlay wakes up**—the full application window stays
-     hidden so the user's workflow is not disrupted.
-   - **Click-through:** Transparent areas around the character ignore mouse
-     events so the user can keep working normally. Clicking the character
-     itself opens quick controls (push-to-talk, cancel, open full app, mute).
-   - **Compact speech/status bubble:** Appears directly above/beside the
-     character for brief transcripts, clarifying questions, or one-click
-     sensitive-action confirmations.
+1. **Main Desktop App (`main` window)**
+   - **Purpose:** Clean, distraction-free workspace for talking with Jarvis,
+     viewing live status, managing conversations/activity, and configuring
+     settings.
+   - **Visual Language:** Ultra-clean zinc-dark palette (`#09090b` canvas,
+     `#0e0e11` sidebar, `#131316` surfaces, hairline borders, `#38bdf8` HUD
+     cyan accent).
+   - **Collapsible Sidebar (`FR-33`):**
+     - Left navigation rail (`Home`, `Settings`, and future `Chat`, `Activity`,
+       `Skills`, `Providers`) plus compact live mic/state indicators and a
+       **Quit** action.
+     - Includes an explicit **Collapse Sidebar** button in the sidebar header
+       and an **Open Sidebar** button in the content toolbar whenever the
+       sidebar is collapsed.
+   - **Home View (Orbital HUD):**
+     - Centered holographic **HUD orbital core** (`JarvisOrb`) with rotating
+       concentric rings, 32 radial voice-waveform bars, and expanding sonar
+       rings that animate when listening or speaking.
+     - Clicking the orb activates Push-to-Talk when sleeping or immediately
+       stops speech/listening when active.
+     - Minimal status readout (`STANDBY`, `LISTENING`, `SPEAKING`, `THINKING`,
+       etc.) and a one-click offline-asset download card if voice or wake
+       models are missing.
+   - **Settings View (Top-to-Bottom Vertical List):**
+     - **Identity:** Assistant name, wake phrase, user display name, greeting
+       template.
+     - **Voice & Audio:** Wake-word toggle, microphone input device selector,
+       offline voice selector, test greeting, model download & folder actions.
+     - **Desktop & Power:** **Floating HUD orb on desktop** toggle (OFF by
+       default), **Run in background** toggle, **Start on login** toggle, and
+       explicit **Turn Off / Quit** button (`FR-41`).
+   - **Background Mode (`FR-32`, `FR-41`):**
+     - When **Run in background** is ON, closing the `main` window hides it to
+       the system tray while keeping voice wake-word active.
+     - Clicking the system tray icon reopens `main` at any time.
+     - When **Run in background** is OFF (or **Turn Off / Quit** is clicked),
+       all audio streams, wake-word threads, and windows stop completely with
+       zero lingering processes.
 
-2. **Full Desktop GUI (`main` window)**
-   - **Purpose:** Complete workspace for longer conversations, settings,
-     configuration, and auditing.
-   - **How to open:** Click the system tray icon, click "Open Full App" on the
-     companion, press a global shortcut, or ask by voice ("Open settings").
-   - **Primary sections:**
-     - **Chat:** Full multi-turn text/voice conversation, push-to-talk bar,
-       language switcher, and English-practice controls.
-     - **Activity Log:** Chronological record of requested tasks, actions
-       taken, confirmations, and verified outcomes (`FR-16`).
-     - **Companion Studio:** Preview the 2D character, switch between built-in
-       and user-uploaded character packs, test states/emotions, and toggle
-       overlay behavior (`FR-33`, `FR-34`).
-     - **Skills & Integrations:** Inspect, enable/disable, remove skills, and
-       manage per-skill capability grants (`FR-18`–`FR-20`).
-     - **Models & Providers:** Configure OpenCode (Free/Go), Groq, Gemini, and
-       local models (e.g., Qwen 3.5 4B), test connections, and view remote
-       data-flow indicators (`FR-22`–`FR-25`).
-     - **Settings:** Assistant name & wake phrase (`FR-31`), **Run in
-       Background** toggle, **Start on Login** toggle, explicit **Turn Off /
-       Quit** button (`FR-41`), microphone/privacy controls, STT/TTS engines,
-       and language packs.
+2. **Optional Floating HUD Orb (`companion` window — OFF by Default, `FR-35`)**
+   - **Purpose:** Standalone, frameless, transparent, always-on-top desktop
+     mirror of the Home HUD orbital circle (`220 × 220 px`) for users who want
+     a floating visual indicator while the main app is closed in the tray.
+   - **Opt-In Rule:** Strictly **disabled by default** (`floating_orb_enabled:
+     false`). When disabled, voice activation works cleanly in the background
+     without opening any floating desktop window.
+   - **Interaction when enabled:**
+     - Appears on wake and hides automatically when Jarvis returns to
+       `Sleeping` or is stopped.
+     - Clicking the orb stops speech/listening immediately; dragging moves it
+       where supported by the compositor.
 
 ---
 
-## 2. Companion State Machine & Visual Cues
+## 2. State Machine & Visual Cues (`FR-02`, `FR-34`)
 
-The 2D companion is driven directly by Rust backend state events—it never fakes
-completion. Every state maps to a clear animation + optional overhead badge:
+Both the Home HUD orbital core and the optional Floating HUD Orb render the
+exact same reactive `JarvisOrb` component driven directly by Rust `core-fsm`
+events—they never fake completion:
 
-| State / Emotion | Trigger | Visual Cue |
+| State | Trigger | Orbital HUD Cue |
 | --- | --- | --- |
-| `sleeping` / `hidden` | Idle in background (tray) | Minimized or docked quietly at screen edge |
-| `listening` | Wake word or push-to-talk active | Alert pose + unmistakable active mic ring/wave |
-| `thinking` | Waiting on model / planning | Thought cloud above character with `"Thinking..."` |
-| `idea` / `success` | Found answer/plan or verified action | **Lightbulb/lamp appears and lights up** + happy pose |
-| `no_idea` / `error` | Cannot solve, blocked, or action failed | **Lamp dims/turns off** + puzzled/sad pose + brief error note |
-| `working` / `moving` | Executing a local or browser action | Glides toward target (when supported) + tap/click animation |
-| `confirming` | Sensitive operation pending approval | Pauses with compact confirmation card (Target + Change + Confirm/Cancel) |
-| `speaking` | Streaming TTS response | Subtle talking animation + one-click Stop button |
-| `happy` / `laughing` / `sad` | Conversational tone or user feedback | Expressive reaction animations driven by response metadata |
+| `sleeping` | Idle / standby | Dim cyan rings (`65%`), idle rotation, waveform quiet |
+| `listening` | Wake phrase or Push-to-Talk | Bright cyan core pulse, faster mid-ring, soft radial wave motion |
+| `thinking` | Waiting on model / planning | Violet core accent (`#a78bfa`), accelerated orbital rotation |
+| `idea` | Verified result / ready | Warm gold accent (`#facc15`) |
+| `speaking` | Streaming TTS response | Active cyan core + energetic 32-bar radial voice waveform + 3 expanding sonar rings |
+| `no_idea` / `error` | Cannot solve, blocked, or failed | Red accent (`#f87171`) + clear error readout in main window |
 
 ---
 
-## 3. Interactive Choreography ("Alive" Desktop Feel)
+## 3. Customizable Assistant Identity (`FR-31`)
 
-When the user asks for an action—e.g., *"Open Firefox"* or *"Click login in
-the browser"*:
-
-1. **Backend executes the real action reliably** (via OS launcher, browser
-   integration, or accessibility automation).
-2. **Companion performs synchronized visual choreography:**
-   - **If target coordinates are known** (e.g., Firefox icon on the dock or a
-     browser button on X11 / Windows): the companion glides smoothly to the
-     target coordinates and plays a short `"click"` / `"tap"` animation.
-   - **During browser workflows:** the companion stays near the active browser
-     window/edge, visually showing each step (`thinking` → `moving` → `click` →
-     `confirming` → `lamp on`).
-   - **Graceful fallback:** If target coordinates are unavailable (app not on
-     dock, headless action, or Wayland compositor restrictions), the companion
-     plays the action animation in place or glides toward the newly opened
-     window once detected.
-   - **Truthfulness rule:** If the backend action fails, the animation
-     transitions immediately to `no_idea` / `error` (lamp off) and never plays
-     a fake success state.
-
----
-
-## 4. Custom 2D Character Pack Format (`FR-33`)
-
-Users get a **built-in default 2D character** and can upload their own via a
-simple folder or `.zip` character pack containing a `character.json` manifest:
-
-```json
-{
-  "name": "Default Buddy",
-  "version": "1.0",
-  "author": "Jarvis",
-  "format": "lottie",
-  "size": { "width": 140, "height": 140 },
-  "states": {
-    "idle": "idle.json",
-    "listening": "listening.json",
-    "thinking": "thinking.json",
-    "idea": "lamp_on.json",
-    "no_idea": "lamp_off.json",
-    "working": "working.json",
-    "speaking": "speaking.json",
-    "happy": "happy.json",
-    "sad": "sad.json",
-    "laughing": "laughing.json"
-  }
-}
-```
-
-- **Supported asset formats:**
-  - **Lottie (`.json` / `.lottie`)** — recommended for crisp, lightweight
-    vector animations.
-  - **Animated WebP / GIF / SVG / PNG sprite sheets** — easy for users to
-    create and upload without animation tools.
-- **Fallback rule:** Only `idle` is strictly required in a custom pack; any
-  missing emotion/state automatically falls back to `idle` + standard overlay
-  badges (thought cloud, lit/unlit lamp, mic indicator) so simple custom
-  avatars still communicate every state clearly.
-
----
-
-## 5. Customizable Assistant Identity (`FR-31`)
-
-- Default name: **Jarvis** (wake phrase: `"Hey Jarvis"`).
+- Default name: **Jarvis** (wake phrase: `"HEY JARVIS"`).
 - Default user title: **Sir** (editable to any name, e.g., **Hady**, for
-  wake greetings like *"Hey, Hady, how can I help you?"* — shown in the
-  companion bubble now and spoken once TTS is added).
-- Users can rename the assistant to anything (e.g., **Ivy**, **Nova**,
-  **Atlas**) in Settings:
-  - Updates the configured wake phrase (e.g., `"Hey Ivy"`).
-  - Updates window titles, tray tooltip, and companion labels.
-  - Injects the chosen name into the assistant's system prompt so it responds
-    naturally to its new name.
+  greetings like *"Hey, Hady, how are you doing?"*).
+- Renaming the assistant updates the configured wake phrase, window titles,
+  sidebar branding, system tray tooltip, and assistant system prompt.
 
 ---
 
-## 6. Technical Implementation Notes (Tauri v2 + OS Realities)
+## 4. Technical Implementation Notes (Tauri v2 + OS Realities)
 
 - **Multi-window Tauri v2 setup:**
-  - `main`: regular desktop window (`visible: false` on background startup,
-    opened via tray or companion).
-  - `companion`: `transparent: true`, `decorations: false`,
-    `alwaysOnTop: true`, `skipTaskbar: true`.
-  - Rust emits typed state/choreography events (`tauri::Emitter`) to both
-    windows so they stay 100% in sync.
-- **Linux (Pop!_OS) & Windows positioning realities:**
-  - **Windows & Linux X11 (e.g., Pop!_OS 22.04):** Moving the small
-    `companion` window to `(x, y)` coordinates works natively via Tauri's
-    window positioning APIs, and icon/window locations can be discovered via
-    AT-SPI (Linux) / UI Automation (Windows).
-  - **Linux Wayland (e.g., Pop!_OS 24.04 COSMIC / GNOME Wayland):** Wayland
-    restricts arbitrary global window positioning for security. On Wayland,
-    the overlay uses a transparent click-through layer-shell surface where
-    supported, or falls back to a corner-anchored companion that animates in
-    place.
-- **Performance & unobtrusiveness:**
-  - When `sleeping`, animation loops pause (`0%` active canvas redraw) to keep
-    CPU/GPU and battery usage near zero.
-  - Unmistakable microphone indicator is always rendered when listening, even
-    if a user uploads a minimal custom avatar.
+  - `main`: standard desktop window (`980 × 680`, visible on launch, hides to
+    tray on close when `run_in_background == true`).
+  - `companion`: optional `220 × 220` transparent frameless window (`visible:
+    false`, shown on wake **only** when `floating_orb_enabled == true`).
+  - Rust emits typed `assistant:state` and `config:updated` events
+    (`tauri::Emitter`) so both surfaces stay 100% in sync.
+- **Linux Wayland (Pop!_OS COSMIC) & Windows notes:**
+  - On Windows and X11, the optional floating orb anchors cleanly at the bottom
+    right of the active monitor.
+  - On Wayland compositors that restrict global window coordinates, positioning
+    falls back gracefully to compositor placement without blocking voice
+    execution.
+- **Performance & Privacy:**
+  - When `wake_word_enabled == false` and Push-to-Talk is idle, the microphone
+    capture stream is completely closed (`0%` mic access).
+  - Unmistakable mic and state indicators remain visible in the desktop app
+    whenever audio capture is active.

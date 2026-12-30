@@ -14,8 +14,8 @@ under `docs/modules/<module-name>/decisions.md`.
   low RAM overhead (uses OS WebView instead of bundling Chromium), keeps audio
   and OS automation native in Rust, and supports future mobile pairing cleanly.
 - **Alternatives rejected:** Electron (heavy RAM/binary), pure-Rust GUI
-  (`egui`/`iced`/`Slint` — harder to build rich animated 2D overlays, Lottie,
-  and full settings/chat UI quickly).
+  (`egui`/`iced`/`Slint` — slower to build rich HUD animations, voice
+  waveforms, and full settings/chat UI).
 
 ## ADR-002: AI Providers — OpenCode Free First, Groq API, Gemini API & Any Local Model
 - **Decision:** Build a unified `ModelProvider` trait with four initial
@@ -43,18 +43,17 @@ under `docs/modules/<module-name>/decisions.md`.
   3. **OS Secure Keyring** — hosted API keys **only** (Secret Service on
      Linux, Credential Manager on Windows).
   4. **Local Assets Folder** (`~/.local/share/jarvis/` or `%APPDATA%/jarvis/`)
-     — `models/`, `voices/`, `characters/`, `skills/`.
+     — `models/`, `voices/`, `skills/`.
 - **Why:** Zero setup (no Docker/Postgres), instant privacy wipe, strict
   secret isolation.
 
 ## ADR-004: Folder-Driven Swappable Assets & Open-Source Hygiene
-- **Decision:** All 2D characters, offline voices, wake-word/STT models, and
-  skills are **folder-discovered** at runtime—never hardcoded in source code.
+- **Decision:** All offline voices, wake-word/STT models, and skills are
+  **folder-discovered** at runtime—never hardcoded in source code.
 - **Open-Source Rule:** Commit only original or open-source-licensed defaults
-  (e.g., original `default-buddy`, Apache-2.0 Sherpa-ONNX KWS, MIT Piper
-  voices) to Git. Third-party or copyrighted characters (such as Itachi or
-  Iron Man) load strictly from the user's local `characters/` folder and are
-  never committed to the repo.
+  and download open-source models (e.g., Apache-2.0 OpenWakeWord / Sherpa-ONNX
+  KWS, MIT Piper voices) into the user's local data folder at runtime rather
+  than committing binary weights to Git.
 
 ## ADR-005: Hybrid Coding Workflows (`FR-36`, Later Milestone)
 - **Decision:** For coding requests, delegate to **OpenCode** when connected;

@@ -51,6 +51,8 @@ pub trait TtsEngine: Send + Sync {
 | Asset | Source | License | Size | Local Folder |
 | --- | --- | --- | --- | --- |
 | Sherpa-ONNX KWS Zipformer 3.3M | `k2-fsa/sherpa-onnx` releases | Apache-2.0 | ~15 MB | `models/kws/` |
+| OpenWakeWord `hey_jarvis_v0.1` | `dscripka/openWakeWord` v0.5.1 | Apache-2.0 | ~3.6 MB | `models/oww/` |
+| Silero VAD + Moonshine Base `int8` STT | `k2-fsa/sherpa-onnx` `asr-models` | MIT | ~250 MB | `models/stt/` |
 | Piper `en_US-ryan-medium` | `huggingface.co/rhasspy/piper-voices` (`en/en_US/ryan/medium`) | MIT | ~63 MB | `voices/en_US-ryan-medium/` |
 
 Settings exposes **Download Default Assets** (with progress events) and
@@ -73,5 +75,8 @@ Settings exposes **Download Default Assets** (with progress events) and
 - `voice_discovery_ignores_incomplete_folders`
 - `wake_word_returns_actionable_error_when_model_missing`
 - Manual Pop!_OS test: turn Wake-Word ON → say `"Hey, Jarvis"` → verify
-  companion pops up within 500 ms and Ryan voice speaks *"Hey, Sir, how are
-  you doing?"* → click Stop mid-sentence and verify immediate audio halt.
+  the Home HUD (and optional Floating Orb if enabled) responds within 500 ms
+  and Ryan voice speaks *"Hey, Sir, how are you doing?"* → say `"Hey, Jarvis"`
+  again while listening and verify it replies *"I am here with you, Sir."* →
+  say `"Jarvis, turn off"` and verify Jarvis exits completely with zero
+  background process.

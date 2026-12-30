@@ -9,14 +9,14 @@ title Container Diagram — Jarvis
 Person(user, "User", "Interacts by voice, push-to-talk, or text.")
 
 System_Boundary(jarvis_system, "Jarvis") {
-    Container(companion_ui, "Companion Overlay", "Desktop Overlay", "Always-on-top 2D visual states and quick controls.")
-    Container(workspace_ui, "Control Workspace", "Desktop App", "Chat, activity audit, settings, and extensions.")
+    Container(companion_ui, "Floating HUD Orb", "Opt-in Desktop Orb", "Optional floating orbital HUD (off by default).")
+    Container(workspace_ui, "Control Workspace", "Desktop App", "Collapsible sidebar, Home HUD, chat, and settings.")
     Container(voice_service, "Voice Service", "Audio Pipeline", "Wake-word detection, speech-to-text, and text-to-speech.")
     Container(core_engine, "Core Engine", "Application Backend", "State machine, routing, skills, safety gate, and execution.")
 
     ContainerDb(local_db, "Local Database", "Embedded SQL", "Conversations, activity log, grants, and jobs.")
     ContainerDb(config_store, "Settings Store", "Local Config", "User preferences and defaults (no secrets).")
-    Container(asset_store, "Asset Store", "Local Files", "Voice models, language packs, 2D packs, and skills.")
+    Container(asset_store, "Asset Store", "Local Files", "Voice models, language packs, and skills.")
 }
 
 System_Ext(ai_providers, "AI Model Providers", "Hosted and local AI models.")
@@ -25,16 +25,16 @@ System_Ext(host_os, "Host OS & Browser", "Apps, URLs, editor, automation.")
 System_Ext(keyring, "OS Credential Store", "Encrypted API keys only.")
 
 Rel(user, voice_service, "Voice input / audio output")
-Rel(user, companion_ui, "Visual feedback / Stop / Confirm")
-Rel(user, workspace_ui, "Chat / settings / audit")
+Rel(user, companion_ui, "Optional HUD visual / Stop")
+Rel(user, workspace_ui, "Home HUD / chat / settings")
 
 Rel(voice_service, core_engine, "Wake events & transcripts", "In-process")
-Rel(companion_ui, core_engine, "Controls & state events", "IPC")
+Rel(companion_ui, core_engine, "Stop & state events", "IPC")
 Rel(workspace_ui, core_engine, "Commands & updates", "IPC")
 
 Rel(core_engine, local_db, "History, logs & grants", "SQL")
 Rel(core_engine, config_store, "Preferences & defaults", "File I/O")
-Rel(core_engine, asset_store, "Skills & character metadata", "File I/O")
+Rel(core_engine, asset_store, "Skills metadata", "File I/O")
 Rel(voice_service, asset_store, "Voice & wake models", "File I/O")
 Rel(core_engine, keyring, "API keys", "Keyring API")
 

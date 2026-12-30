@@ -41,5 +41,30 @@ All design decisions agreed for the `voice-pipeline` module (`src-tauri/src/audi
   immediately mid-sentence even while speakers are active.
 
 ## D-06: Strict Opt-In Microphone Control (`FR-01`, `FR-17`)
-- **Decision:** Keep the `cpal` microphone stream completely closed when
+- **Decision:** Keep the microphone capture stream completely closed when
   `wake_word_enabled == false` and Push-to-Talk is idle.
+
+## D-07: Hybrid OpenWakeWord (`hey_jarvis_v0.1.onnx`) + Sherpa-ONNX KWS & Greeting Cache
+- **Decision:** Use dedicated **OpenWakeWord v0.5.1** (`melspectrogram.onnx`,
+  `embedding_model.onnx`, `hey_jarvis_v0.1.onnx`, ~3.6 MB total, Apache-2.0)
+  via dynamic ONNX Runtime whenever the wake phrase is `"HEY JARVIS"` (or
+  `"JARVIS"`), and automatically fall back to **Sherpa-ONNX KWS** (`int8`) for
+  custom user-typed wake phrases (e.g., `"HEY IVY"`). Cache synthesized wake
+  greetings and `"I am here with you, {user}."` PCM in RAM keyed by
+  `(voice_id, text)`.
+- **Why:** OpenWakeWord's `hey_jarvis` model is trained on 200k+ accented and
+  noisy samples, giving effortless first-try detection at < 1% CPU, while RAM
+  caching eliminates Piper's ~420 ms model-reload latency on wake and re-wake.
+
+## D-08: Re-Wake Acknowledgment & Voice Full Shutdown (`"{assistant_name}, turn off"`)
+- **Decision:**
+  1. Keep wake-word detection active during `Listening` (paused only while
+     `Speaking` plus a 600 ms echo cooldown) so saying the wake phrase again
+     when already listening replies `"I am here with you, {user}."`.
+  2. Replace the `"STOP"` voice spotter with a continuous Sherpa-ONNX KWS
+     spotter for `"{assistant_name} TURN OFF"` (e.g., `"JARVIS TURN OFF"` or
+     `"IVY TURN OFF"`), which triggers full `shutdown_app()` so Jarvis closes
+     completely and does not stay running in the background.
+- **Why:** Matches natural conversation when the user didn't notice Jarvis was
+  already listening, and gives a clear hands-free way to shut Jarvis down
+  completely without leaving background processes running.
