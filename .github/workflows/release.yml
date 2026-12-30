@@ -80,10 +80,10 @@ jobs:
           releaseBody: |
             Open-source, voice-first autonomous desktop agent for Windows 10/11 and Linux.
 
-            ### What's new in v0.2.1
-            - **Pure-Rust Screen Vision Engine (~60× faster, Windows + Linux parity):** Replaced Python/Pillow screen processing with pure in-process Rust (`image` crate — ~20 ms per frame, zero Python or `ffmpeg` dependency on Windows or Linux, cached display layout, and single-pass post-click verification + luma pixel-diff)
-            - **Cool & Quiet CPU + Lower RAM:** Continuous **Screen Eyes** now starts **Off** by default on launch and uses 3 s adaptive frame-diff skipping when toggled on (0 bytes sent on static screens); lightweight GPU-composited orb with `visibilitychange` auto-pause cuts idle/minimized WebKit CPU to ~0%; ONNX Runtime memory tuning, Linux heap trimming (`malloc_trim`), and detached child-process reaping eliminate `<defunct>` browser entries
-            - **Strict Per-Turn Language Mirroring & Faster Gemini Live:** Always replies in the exact language of your latest utterance (English → English, Arabic → Arabic, German → German — never stuck in earlier history language), paired with low-latency `thinkingLevel: "LOW"` and snappier tool turnaround
+            ### What's new in v0.2.2
+            - **Always-Visible Update Button & Top Banner (Windows, AppImage & Linux `.deb`):** Older builds automatically check GitHub Releases 5 s after launch and show a glowing **Update to vX.Y.Z** button in the Sidebar footer + a compact top banner on Home, Workspaces, and Settings (alongside your installed version badge)
+            - **One-Click Updates on Every Install Format:** Signed in-app download, verify, install & restart on Windows (`.exe`/`.msi`) and Linux (`AppImage`), plus direct `.deb` download with live progress and automatic OS package-installer launch on Debian/Ubuntu/Pop!_OS
+            - **Includes all `v0.2.1` Speed & Low-CPU Fixes:** Pure-Rust 20 ms screen vision (zero Python/Pillow on Windows & Linux), strict per-turn language mirroring (English never locks into Arabic), fast `LOW` thinking on Gemini Live, low-power adaptive Screen Eyes starting off by default, and lightweight orb UI
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
