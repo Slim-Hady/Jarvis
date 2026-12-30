@@ -46,12 +46,17 @@ export function MainApp() {
       {sidebarOpen && (
         <Sidebar
           assistantName={rt.snapshot.config.assistant_name}
+          appVersion={rt.snapshot.app_version}
           activeWorkspaceName={rt.activeWorkspace?.meta.name ?? "General"}
           state={rt.snapshot.state}
           micActive={rt.snapshot.mic_active}
           activeTab={activeTab}
+          updateStatus={rt.updateStatus}
+          updateBusy={rt.updateBusy}
+          updateProgress={rt.updateProgress}
           onSelectTab={setActiveTab}
           onCloseSidebar={() => setSidebarOpen(false)}
+          onInstallUpdate={() => void rt.installUpdate()}
           onQuit={() => void rt.quitApp()}
         />
       )}
@@ -78,6 +83,53 @@ export function MainApp() {
                 <line x1="9" y1="4" x2="9" y2="20" />
               </svg>
             </button>
+          </div>
+        )}
+
+        {rt.updateStatus?.available && !rt.updateBannerDismissed && (
+          <div className="update-banner" role="status">
+            <div className="update-banner-body">
+              <div className="update-banner-text">
+                <strong>
+                  Update available: v{rt.updateStatus.version ?? "latest"}
+                </strong>
+                <span>
+                  {rt.updateStatus.can_auto_install
+                    ? `Installed v${rt.snapshot.app_version} — install and restart in one click.`
+                    : `Installed v${rt.snapshot.app_version} — click Update to download and open the new installer.`}
+                </span>
+              </div>
+              <div className="update-banner-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={rt.updateBusy !== null}
+                  onClick={() => void rt.installUpdate()}
+                >
+                  {rt.updateBusy === "install"
+                    ? `Updating${rt.updateProgress !== null ? ` ${rt.updateProgress}%` : "..."}`
+                    : rt.updateStatus.can_auto_install
+                      ? "Update & Restart"
+                      : "Download & Install"}
+                </button>
+                <button
+                  type="button"
+                  className="notice-close"
+                  onClick={rt.dismissUpdateBanner}
+                  aria-label="Dismiss update banner"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+            {rt.updateBusy === "install" && rt.updateProgress !== null && (
+              <div className="progress-track update-banner-progress">
+                <div
+                  className="progress-fill"
+                  style={{ width: `${rt.updateProgress}%` }}
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -128,8 +180,8 @@ export function MainApp() {
               void rt.applyPatch(
                 { live_screen_vision: enabled },
                 enabled
-                  ? "Live Screen Eyes (1 FPS) active — Jarvis can see your screen."
-                  : "Live Screen Eyes turned off."
+                  ? "Smart Screen Eyes active — Jarvis watches only when your screen changes."
+                  : "Screen Eyes turned off."
               )
             }
             onTalk={() => void rt.triggerPushToTalk()}
@@ -204,6 +256,12 @@ export function MainApp() {
             onOpenBrowserExtension={() => void rt.openBrowserExtensionFolder()}
             onLaunchJarvisBrowser={() => void rt.launchJarvisBrowser()}
             onRefreshSnapshot={() => void rt.reload()}
+            updateStatus={rt.updateStatus}
+            updateBusy={rt.updateBusy}
+            updateProgress={rt.updateProgress}
+            updateError={rt.updateError}
+            onCheckForUpdate={() => void rt.checkForUpdate(true)}
+            onInstallUpdate={() => void rt.installUpdate()}
             onQuit={() => void rt.quitApp()}
           />
         )}

@@ -244,6 +244,8 @@ impl AppRuntime {
             computer_control: inspect_computer_control_status(),
             active_job: self.jobs.snapshot(),
             live_voice,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            pending_update: crate::updater::cached_status(),
         }
     }
 

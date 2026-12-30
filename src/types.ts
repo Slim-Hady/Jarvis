@@ -227,6 +227,16 @@ export interface LiveVoiceStatus {
   detail: string;
 }
 
+export interface UpdateStatusPayload {
+  available: boolean;
+  version: string | null;
+  current_version: string;
+  notes: string | null;
+  message: string;
+  can_auto_install: boolean;
+  download_url: string | null;
+}
+
 export interface AppSnapshot {
   state: AssistantState;
   config: AppConfig;
@@ -241,6 +251,8 @@ export interface AppSnapshot {
   computer_control: ComputerControlStatus;
   active_job: JobSnapshot | null;
   live_voice: LiveVoiceStatus;
+  app_version: string;
+  pending_update: UpdateStatusPayload | null;
 }
 
 export type AssetFolderKind = "voices" | "models";
@@ -274,6 +286,8 @@ export const ASSISTANT_ACTIVITY_EVENT = "assistant:activity";
 export const WORKSPACE_UPDATED_EVENT = "workspace:updated";
 export const JOB_UPDATED_EVENT = "job:updated";
 export const LIVE_STATUS_EVENT = "live:status";
+export const UPDATE_AVAILABLE_EVENT = "update:available";
+export const UPDATE_PROGRESS_EVENT = "update:progress";
 
 export function formatGreetingPreview(
   template: string,

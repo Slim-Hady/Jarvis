@@ -1,26 +1,40 @@
-import { stateDisplayLabel, type AssistantState } from "../../types";
+import {
+  stateDisplayLabel,
+  type AssistantState,
+  type UpdateStatusPayload,
+} from "../../types";
 
 export type NavTab = "home" | "workspaces" | "settings";
 
 interface SidebarProps {
   assistantName: string;
+  appVersion: string;
   activeWorkspaceName: string;
   state: AssistantState;
   micActive: boolean;
   activeTab: NavTab;
+  updateStatus: UpdateStatusPayload | null;
+  updateBusy: "check" | "install" | null;
+  updateProgress: number | null;
   onSelectTab: (tab: NavTab) => void;
   onCloseSidebar: () => void;
+  onInstallUpdate: () => void;
   onQuit: () => void;
 }
 
 export function Sidebar({
   assistantName,
+  appVersion,
   activeWorkspaceName,
   state,
   micActive,
   activeTab,
+  updateStatus,
+  updateBusy,
+  updateProgress,
   onSelectTab,
   onCloseSidebar,
+  onInstallUpdate,
   onQuit,
 }: SidebarProps) {
   return (
@@ -126,9 +140,43 @@ export function Sidebar({
           <span className="meta-line muted">{stateDisplayLabel(state)}</span>
         </div>
 
-        <button type="button" className="quit-link" onClick={onQuit}>
-          Quit {assistantName}
-        </button>
+        {updateStatus?.available && (
+          <button
+            type="button"
+            className="sidebar-update-btn"
+            disabled={updateBusy !== null}
+            onClick={onInstallUpdate}
+            title={updateStatus.message}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <path d="M12 3v12" />
+              <path d="m7 10 5 5 5-5" />
+              <path d="M5 20h14" />
+            </svg>
+            <span>
+              {updateBusy === "install"
+                ? `Updating${updateProgress !== null ? ` ${updateProgress}%` : "..."}`
+                : `Update to v${updateStatus.version ?? "latest"}`}
+            </span>
+          </button>
+        )}
+
+        <div className="sidebar-bottom-row">
+          <button type="button" className="quit-link" onClick={onQuit}>
+            Quit {assistantName}
+          </button>
+          <span className="sidebar-version" title={`Installed version v${appVersion}`}>
+            v{appVersion}
+          </span>
+        </div>
       </div>
     </aside>
   );

@@ -50,6 +50,10 @@ pub struct AppSnapshot {
     pub active_job: Option<JobSnapshot>,
     /// Live real-time Gemini Live voice & screen-vision status.
     pub live_voice: LiveVoiceStatus,
+    /// Running application version (`CARGO_PKG_VERSION`, e.g. `"0.2.2"`).
+    pub app_version: String,
+    /// Latest cached update check result (persisted across tray/window reopens).
+    pub pending_update: Option<crate::updater::UpdateStatusPayload>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -492,7 +496,7 @@ pub async fn check_for_update(
 }
 
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
+pub async fn install_update(app: AppHandle) -> Result<String, String> {
     info!(target: "jarvis::ipc", "command: install_update");
     crate::updater::install_and_restart(app).await
 }

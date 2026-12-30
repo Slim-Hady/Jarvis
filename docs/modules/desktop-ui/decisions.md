@@ -50,3 +50,7 @@ All design decisions agreed for the `desktop-ui` module (`src/{main.tsx,types.ts
   1. Replace the 32 simultaneous per-bar SVG keyframe animations on `JarvisOrb` with lightweight GPU-composited group transforms (1 outer ring, 1 inner ring, 1 subtle pulse — zero 32-element per-frame Skia SVG repaint storm) and auto-pause all animations whenever `document.hidden` is true.
   2. Call `malloc_trim(0)` on Linux after closing the `main` window to tray or ending a Gemini Live session, and configure ONNX Runtime (`OpenWakeWordEngine`) with minimal arena/thread footprint (`intra_threads = 1`, `inter_threads = 1`, `with_memory_pattern(false)`).
 - **Why:** Cuts `WebKitWebProcess` `SkiaGPU` CPU from ~16–20% down to ~1–2% while speaking, 0% when hidden/minimized, and returns freed Rust heap pages immediately to the OS.
+
+## ADR-UI-09: Always-Visible In-App Update Button & Top Banner
+- **Decision:** Lift update state (`update:available`, `update:progress`, `check_for_update`, `install_update`) into `useJarvisRuntime` so it is active from app launch on every tab. Display a dismissible top update banner in `MainApp`, a persistent cyan **Update to vX.Y.Z** button + version label in `Sidebar` footer whenever a newer release exists, and full check/install controls in **Settings → System**.
+- **Why:** Users on older versions expect to immediately spot and click an Update button without digging into Settings.

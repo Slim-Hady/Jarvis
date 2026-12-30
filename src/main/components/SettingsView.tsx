@@ -1,6 +1,4 @@
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { useState } from "react";
 import type {
   AgentAccessMode,
   AppConfig,
@@ -12,6 +10,7 @@ import type {
   ProviderTestResult,
   SttEngineKind,
   TtsEngineKind,
+  UpdateStatusPayload,
   VoiceShortcut,
 } from "../../types";
 import { ModelsTab } from "./ModelsTab";
@@ -49,6 +48,12 @@ interface SettingsViewProps {
   onOpenBrowserExtension: () => void;
   onLaunchJarvisBrowser: () => void;
   onRefreshSnapshot: () => void;
+  updateStatus: UpdateStatusPayload | null;
+  updateBusy: "check" | "install" | null;
+  updateProgress: number | null;
+  updateError: string | null;
+  onCheckForUpdate: () => void;
+  onInstallUpdate: () => void;
   onQuit: () => void;
 }
 
@@ -85,6 +90,12 @@ export function SettingsView({
   onOpenBrowserExtension,
   onLaunchJarvisBrowser,
   onRefreshSnapshot,
+  updateStatus,
+  updateBusy,
+  updateProgress,
+  updateError,
+  onCheckForUpdate,
+  onInstallUpdate,
   onQuit,
 }: SettingsViewProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("identity");
@@ -901,84 +912,52 @@ export function SettingsView({
           </div>
 
           <div className="section-title">Updates</div>
-          <UpdatesSection />
+          <UpdatesSection
+            appVersion={snapshot.app_version}
+            status={updateStatus}
+            busy={updateBusy}
+            progress={updateProgress}
+            error={updateError}
+            onCheck={onCheckForUpdate}
+            onInstall={onInstallUpdate}
+          />
         </section>
       )}
     </div>
   );
 }
 
-interface UpdateStatusPayload {
-  available: boolean;
-  version: string | null;
-  current_version: string;
-  notes: string | null;
-  message: string;
+interface UpdatesSectionProps {
+  appVersion: string;
+  status: UpdateStatusPayload | null;
+  busy: "check" | "install" | null;
+  progress: number | null;
+  error: string | null;
+  onCheck: () => void;
+  onInstall: () => void;
 }
 
-function UpdatesSection() {
-  const [status, setStatus] = useState<UpdateStatusPayload | null>(null);
-  const [busy, setBusy] = useState<"check" | "install" | null>(null);
-  const [progress, setProgress] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const unlistenAvailable = listen<UpdateStatusPayload>(
-      "update:available",
-      (event) => {
-        setStatus(event.payload);
-      }
-    );
-    const unlistenProgress = listen<{ percent: number }>(
-      "update:progress",
-      (event) => {
-        setProgress(event.payload.percent);
-      }
-    );
-    return () => {
-      void unlistenAvailable.then((fn) => fn());
-      void unlistenProgress.then((fn) => fn());
-    };
-  }, []);
-
-  const handleCheck = async () => {
-    setBusy("check");
-    setError(null);
-    try {
-      const result = await invoke<UpdateStatusPayload>("check_for_update", {
-        manual: true,
-      });
-      setStatus(result);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleInstall = async () => {
-    setBusy("install");
-    setError(null);
-    setProgress(0);
-    try {
-      await invoke("install_update");
-    } catch (err) {
-      setError(String(err));
-      setBusy(null);
-      setProgress(null);
-    }
-  };
-
+function UpdatesSection({
+  appVersion,
+  status,
+  busy,
+  progress,
+  error,
+  onCheck,
+  onInstall,
+}: UpdatesSectionProps) {
   return (
     <div className="settings-list">
       <div className="setting-row">
         <div className="setting-info">
           <strong>
-            {status?.available ? `Update available: ${status.version}` : "Signed updates"}
+            {status?.available
+              ? `Update available: v${status.version}`
+              : `Jarvis v${appVersion}`}
           </strong>
           <span>
             {status?.message ||
-              `Current version ${status?.current_version ?? "0.1.0"}. Signed updates check GitHub Releases in the background.`}
+              `Installed v${appVersion}. Jarvis automatically checks GitHub Releases on startup.`}
           </span>
           {error && <span className="status-warn">{error}</span>}
         </div>
@@ -987,7 +966,7 @@ function UpdatesSection() {
             type="button"
             className="btn btn-secondary btn-sm"
             disabled={busy !== null}
-            onClick={handleCheck}
+            onClick={onCheck}
           >
             {busy === "check" ? "Checking..." : "Check for updates"}
           </button>
@@ -996,11 +975,13 @@ function UpdatesSection() {
               type="button"
               className="btn btn-primary btn-sm"
               disabled={busy !== null}
-              onClick={handleInstall}
+              onClick={onInstall}
             >
               {busy === "install"
-                ? `Installing${progress !== null ? ` ${progress}%` : "..."}`
-                : `Download & Install`}
+                ? `Updating${progress !== null ? ` ${progress}%` : "..."}`
+                : status.can_auto_install
+                  ? "Update & Restart"
+                  : "Download & Install"}
             </button>
           )}
         </div>
@@ -1008,7 +989,11 @@ function UpdatesSection() {
       {busy === "install" && progress !== null && (
         <div className="progress-row">
           <div className="progress-head">
-            <span>Downloading and verifying signed update...</span>
+            <span>
+              {status?.can_auto_install
+                ? "Downloading and verifying signed update..."
+                : "Downloading latest installer..."}
+            </span>
             <span>{progress}%</span>
           </div>
           <div className="progress-track">

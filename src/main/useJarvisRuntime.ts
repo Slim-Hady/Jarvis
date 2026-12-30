@@ -9,6 +9,8 @@ import {
   JOB_UPDATED_EVENT,
   LIVE_STATUS_EVENT,
   STT_TRANSCRIPT_EVENT,
+  UPDATE_AVAILABLE_EVENT,
+  UPDATE_PROGRESS_EVENT,
   WORKSPACE_UPDATED_EVENT,
   type AppConfig,
   type AppSnapshot,
@@ -23,6 +25,7 @@ import {
   type ProviderProfile,
   type ProviderTestResult,
   type SttTranscriptEvent,
+  type UpdateStatusPayload,
   type WorkspaceDetail,
   type WorkspaceMode,
   type WorkspaceSummary,
@@ -53,6 +56,13 @@ export function useJarvisRuntime() {
     useState<WorkspaceDetail | null>(null);
   const [activeJob, setActiveJob] = useState<JobSnapshot | null>(null);
   const [liveVoice, setLiveVoice] = useState<LiveVoiceStatus | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusPayload | null>(
+    null
+  );
+  const [updateBusy, setUpdateBusy] = useState<"check" | "install" | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const loadWorkspaces = useCallback(async (preferredId?: string) => {
     try {
@@ -76,6 +86,9 @@ export function useJarvisRuntime() {
       setDraft(snap.config);
       setActiveJob(snap.active_job ?? null);
       setLiveVoice(snap.live_voice ?? null);
+      if (snap.pending_update) {
+        setUpdateStatus(snap.pending_update);
+      }
       await loadWorkspaces(snap.config.active_workspace_id);
     } catch (err) {
       setNotice({
@@ -140,6 +153,23 @@ export function useJarvisRuntime() {
       setLiveVoice(event.payload);
     });
 
+    const unlistenUpdateAvailable = listen<UpdateStatusPayload>(
+      UPDATE_AVAILABLE_EVENT,
+      (event) => {
+        setUpdateStatus(event.payload);
+        if (event.payload.available) {
+          setUpdateBannerDismissed(false);
+        }
+      }
+    );
+
+    const unlistenUpdateProgress = listen<{ percent: number }>(
+      UPDATE_PROGRESS_EVENT,
+      (event) => {
+        setUpdateProgress(event.payload.percent);
+      }
+    );
+
     return () => {
       void unlistenState.then((fn) => fn());
       void unlistenConfig.then((fn) => fn());
@@ -149,6 +179,8 @@ export function useJarvisRuntime() {
       void unlistenWorkspace.then((fn) => fn());
       void unlistenJob.then((fn) => fn());
       void unlistenLive.then((fn) => fn());
+      void unlistenUpdateAvailable.then((fn) => fn());
+      void unlistenUpdateProgress.then((fn) => fn());
     };
   }, [reload, loadWorkspaces]);
 
@@ -548,6 +580,43 @@ export function useJarvisRuntime() {
     }
   }, []);
 
+  const checkForUpdate = useCallback(async (manual = true) => {
+    setUpdateBusy("check");
+    setUpdateError(null);
+    try {
+      const result = await invoke<UpdateStatusPayload>("check_for_update", {
+        manual,
+      });
+      setUpdateStatus(result);
+      if (result.available) {
+        setUpdateBannerDismissed(false);
+      }
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setUpdateBusy(null);
+    }
+  }, []);
+
+  const installUpdate = useCallback(async () => {
+    setUpdateBusy("install");
+    setUpdateError(null);
+    setUpdateProgress(0);
+    try {
+      const msg = await invoke<string>("install_update");
+      if (msg) {
+        setNotice({ tone: "success", text: msg });
+      }
+      setUpdateBusy(null);
+      setUpdateProgress(null);
+    } catch (err) {
+      setUpdateError(String(err));
+      setNotice({ tone: "error", text: String(err) });
+      setUpdateBusy(null);
+      setUpdateProgress(null);
+    }
+  }, []);
+
   return {
     snapshot,
     draft,
@@ -563,6 +632,14 @@ export function useJarvisRuntime() {
     activeWorkspace,
     activeJob,
     liveVoice,
+    updateStatus,
+    updateBusy,
+    updateProgress,
+    updateError,
+    updateBannerDismissed,
+    dismissUpdateBanner: () => setUpdateBannerDismissed(true),
+    checkForUpdate,
+    installUpdate,
     applyPatch,
     toggleWakeWord,
     triggerPushToTalk,
