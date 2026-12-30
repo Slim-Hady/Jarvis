@@ -11,7 +11,10 @@ use tracing::{info, warn};
 use crate::audio::capture::InputDevice;
 use crate::audio::downloader::{download_default_assets as run_download, DOWNLOAD_PROGRESS_EVENT};
 use crate::browser_bridge::BrowserBridgeStatus;
+use crate::computer_control::ComputerControlStatus;
 use crate::config::{scan_assets, AppConfig, AssetsInventory, ConfigPatch};
+use crate::jobs::{JobSnapshot, JOB_UPDATED_EVENT};
+use crate::live_voice::LiveVoiceStatus;
 use crate::providers::keyring::{delete_provider_secret, store_provider_secret};
 use crate::providers::{
     list_models_for_profile, test_provider_profile, ProviderKind, ProviderProfile,
@@ -23,7 +26,8 @@ use crate::window::{
     open_folder_in_file_manager, save_orb_geometry as persist_orb_geometry,
     set_floating_orb_size as resize_orb, show_main_window, shutdown_app, OrbGeometry,
 };
-use crate::{AppRuntime, CONFIG_UPDATED_EVENT};
+use crate::workspaces::{WorkspaceDetail, WorkspaceMode, WorkspaceSummary};
+use crate::{AppRuntime, CONFIG_UPDATED_EVENT, WORKSPACE_UPDATED_EVENT};
 
 /// Complete state + config + discovered assets snapshot returned by `get_snapshot`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,6 +44,12 @@ pub struct AppSnapshot {
     pub configured_provider_keys: Vec<String>,
     /// Live loopback Browser Bridge extension connection status.
     pub browser_bridge: BrowserBridgeStatus,
+    /// Live OS screen vision & `/dev/uinput` / Win32 input readiness.
+    pub computer_control: ComputerControlStatus,
+    /// Current or most recent autonomous multi-step job timeline.
+    pub active_job: Option<JobSnapshot>,
+    /// Live real-time Gemini Live voice & screen-vision status.
+    pub live_voice: LiveVoiceStatus,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -100,7 +110,32 @@ pub fn trigger_push_to_talk(
 #[tauri::command]
 pub fn stop_assistant(app: AppHandle, runtime: State<'_, AppRuntime>) {
     info!(target: "jarvis::ipc", "command: stop_assistant");
+    runtime.cancel_active_job(&app);
     runtime.dispatch(&app, FsmEvent::Stop);
+}
+
+#[tauri::command]
+pub fn get_active_job(runtime: State<'_, AppRuntime>) -> Option<JobSnapshot> {
+    runtime.jobs().snapshot()
+}
+
+#[tauri::command]
+pub fn approve_agent_action(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    job_id: String,
+    approved: bool,
+) -> Result<JobSnapshot, String> {
+    info!(target: "jarvis::ipc", job_id = %job_id, approved, "command: approve_agent_action");
+    let snap = runtime.jobs().resolve_approval(&job_id, approved)?;
+    let _ = app.emit(JOB_UPDATED_EVENT, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn cancel_active_job(app: AppHandle, runtime: State<'_, AppRuntime>) {
+    info!(target: "jarvis::ipc", "command: cancel_active_job");
+    runtime.cancel_active_job(&app);
 }
 
 #[tauri::command]
@@ -305,6 +340,140 @@ pub fn clear_conversation(runtime: State<'_, AppRuntime>) {
 pub fn open_browser_extension_folder(runtime: State<'_, AppRuntime>) -> Result<(), String> {
     info!(target: "jarvis::ipc", "command: open_browser_extension_folder");
     open_folder_in_file_manager(runtime.browser_bridge().extension_dir())
+}
+
+#[tauri::command]
+pub async fn launch_jarvis_browser(runtime: State<'_, AppRuntime>) -> Result<String, String> {
+    info!(target: "jarvis::ipc", "command: launch_jarvis_browser");
+    runtime.browser_bridge().launch_cdp_browser(None).await
+}
+
+#[tauri::command]
+pub fn list_workspaces(runtime: State<'_, AppRuntime>) -> Vec<WorkspaceSummary> {
+    runtime.workspaces().list_workspaces()
+}
+
+#[tauri::command]
+pub fn get_workspace(
+    runtime: State<'_, AppRuntime>,
+    id: String,
+) -> Result<WorkspaceDetail, String> {
+    runtime.workspaces().get_workspace(&id)
+}
+
+#[tauri::command]
+pub fn create_workspace(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    name: String,
+    goal: String,
+    mode: WorkspaceMode,
+    language: String,
+) -> Result<WorkspaceDetail, String> {
+    info!(target: "jarvis::ipc", name = %name, ?mode, "command: create_workspace");
+    let detail = runtime
+        .workspaces()
+        .create_workspace(&name, &goal, mode, &language)?;
+    let updated_cfg = runtime.update_config(
+        &app,
+        ConfigPatch {
+            active_workspace_id: Some(detail.meta.id.clone()),
+            ..Default::default()
+        },
+    )?;
+    let _ = app.emit(CONFIG_UPDATED_EVENT, &updated_cfg);
+    let _ = app.emit(WORKSPACE_UPDATED_EVENT, &detail.meta.id);
+    Ok(detail)
+}
+
+#[tauri::command]
+pub fn set_active_workspace(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    id: String,
+) -> Result<WorkspaceDetail, String> {
+    info!(target: "jarvis::ipc", id = %id, "command: set_active_workspace");
+    let detail = runtime.workspaces().get_workspace(&id)?;
+    let updated_cfg = runtime.update_config(
+        &app,
+        ConfigPatch {
+            active_workspace_id: Some(detail.meta.id.clone()),
+            ..Default::default()
+        },
+    )?;
+    let _ = app.emit(CONFIG_UPDATED_EVENT, &updated_cfg);
+    let _ = app.emit(WORKSPACE_UPDATED_EVENT, &detail.meta.id);
+    Ok(detail)
+}
+
+#[tauri::command]
+pub fn update_workspace_plan(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    id: String,
+    plan_md: String,
+) -> Result<WorkspaceDetail, String> {
+    info!(target: "jarvis::ipc", id = %id, "command: update_workspace_plan");
+    let detail = runtime.workspaces().update_plan(&id, &plan_md)?;
+    let _ = app.emit(WORKSPACE_UPDATED_EVENT, &id);
+    Ok(detail)
+}
+
+#[tauri::command]
+pub fn toggle_workspace_todo(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    id: String,
+    line_index: usize,
+) -> Result<WorkspaceDetail, String> {
+    let detail = runtime.workspaces().toggle_todo_line(&id, line_index)?;
+    let _ = app.emit(WORKSPACE_UPDATED_EVENT, &id);
+    Ok(detail)
+}
+
+#[tauri::command]
+pub fn delete_workspace(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    id: String,
+) -> Result<(), String> {
+    info!(target: "jarvis::ipc", id = %id, "command: delete_workspace");
+    runtime.workspaces().delete_workspace(&id)?;
+    if runtime.config_snapshot().active_workspace_id == id {
+        let updated_cfg = runtime.update_config(
+            &app,
+            ConfigPatch {
+                active_workspace_id: Some(crate::workspaces::DEFAULT_WORKSPACE_ID.to_string()),
+                ..Default::default()
+            },
+        )?;
+        let _ = app.emit(CONFIG_UPDATED_EVENT, &updated_cfg);
+    }
+    let _ = app.emit(WORKSPACE_UPDATED_EVENT, "general");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_workspace_history(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    id: String,
+) {
+    info!(target: "jarvis::ipc", id = %id, "command: clear_workspace_history");
+    runtime.workspaces().clear_history(&id);
+    let _ = app.emit(WORKSPACE_UPDATED_EVENT, &id);
+}
+
+#[tauri::command]
+pub fn send_user_message(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    text: String,
+    speak_reply: Option<bool>,
+) {
+    info!(target: "jarvis::ipc", "command: send_user_message");
+    let speak = speak_reply.unwrap_or_else(|| runtime.config_snapshot().speak_workspace_replies);
+    runtime.handle_user_turn(&app, text, speak);
 }
 
 #[tauri::command]

@@ -22,10 +22,33 @@ use crate::shortcuts::{
 };
 
 pub const DEFAULT_VOICE_ID: &str = "en_US-ryan-medium";
+pub const DEFAULT_LIVE_VOICE_NAME: &str = "Fola";
 pub const DEFAULT_AWAKE_REMINDER_MINUTES: u32 = 30;
 pub const ORB_SIZE_DEFAULT: u32 = 220;
 pub const ORB_SIZE_MIN: u32 = 120;
 pub const ORB_SIZE_MAX: u32 = 420;
+
+/// Permission boundary for multi-step autonomous runs (`ADR-AA-04`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAccessMode {
+    /// Auto-runs reads, browsing, navigation, and workspace plans; pauses once before mutating/external actions.
+    #[default]
+    Review,
+    /// Executes all multi-step tools directly with zero confirmation pauses (secrets always protected, Stop always active).
+    Full,
+}
+
+/// Output voice synthesis backend used across ALL models (`ADR-LV-05`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TtsEngineKind {
+    /// 100% local offline Piper voice (e.g. `Ryan`, zero internet needed).
+    #[default]
+    PiperOffline,
+    /// Streaming Gemini Neural TTS (`Fola`, `Puck`, `Aoede`, etc. — Arabic, English, German & 70+ languages on any model).
+    GeminiTts,
+}
 
 /// Non-sensitive user preferences saved in `config.json`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,6 +87,22 @@ pub struct AppConfig {
     pub stt_engine: SttEngineKind,
     /// Silence pause duration (ms) before finalizing a spoken utterance (default `850` ms).
     pub stt_silence_ms: u32,
+    /// STT language (`"auto"` for English + German + multilingual auto-detect on Groq Whisper, or ISO code like `"en"`, `"de"`).
+    pub stt_language: String,
+    /// Currently selected workspace ID (default `"general"`).
+    pub active_workspace_id: String,
+    /// When enabled, replies to typed messages inside Workspaces are also spoken aloud via Piper TTS.
+    pub speak_workspace_replies: bool,
+    /// Autonomous execution access mode (`review` = confirm mutating actions once, `full` = zero prompts).
+    pub agent_access_mode: AgentAccessMode,
+    /// When enabled and active provider is Google Gemini, streams 16 kHz mic <-> 24 kHz voice directly via `gemini-live-1` (~350 ms latency, 70+ languages).
+    pub live_voice_enabled: bool,
+    /// Preset voice name for Gemini Live (`Fola`, `Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`, etc.).
+    pub live_voice_name: String,
+    /// Opt-in 1 FPS desktop vision stream while Gemini Live is awake (strictly off by default for privacy).
+    pub live_screen_vision: bool,
+    /// Voice synthesis engine for all non-Live models, workspaces, greetings & shortcuts (`piper_offline` | `gemini_tts`).
+    pub tts_engine: TtsEngineKind,
     /// Legacy compatibility fields (migrated into `providers` automatically if present).
     #[serde(default, skip_serializing)]
     pub active_provider: Option<ProviderKind>,
@@ -101,6 +140,14 @@ impl Default for AppConfig {
             active_provider_id: "opencode".to_string(),
             stt_engine: SttEngineKind::Offline,
             stt_silence_ms: DEFAULT_STT_SILENCE_MS,
+            stt_language: "auto".to_string(),
+            active_workspace_id: "general".to_string(),
+            speak_workspace_replies: true,
+            agent_access_mode: AgentAccessMode::Review,
+            live_voice_enabled: true,
+            live_voice_name: DEFAULT_LIVE_VOICE_NAME.to_string(),
+            live_screen_vision: false,
+            tts_engine: TtsEngineKind::PiperOffline,
             active_provider: None,
             opencode_model: None,
             groq_model: None,
@@ -249,6 +296,18 @@ impl AppConfig {
         self.input_device = self.input_device.trim().to_string();
         self.orb_size = self.orb_size.clamp(ORB_SIZE_MIN, ORB_SIZE_MAX);
         self.stt_silence_ms = self.stt_silence_ms.clamp(500, 2500);
+        self.stt_language = self.stt_language.trim().to_ascii_lowercase();
+        if self.stt_language.is_empty() {
+            self.stt_language = "auto".to_string();
+        }
+        self.active_workspace_id = self.active_workspace_id.trim().to_string();
+        if self.active_workspace_id.is_empty() {
+            self.active_workspace_id = "general".to_string();
+        }
+        self.live_voice_name = self.live_voice_name.trim().to_string();
+        if self.live_voice_name.is_empty() {
+            self.live_voice_name = DEFAULT_LIVE_VOICE_NAME.to_string();
+        }
 
         // One-time migration from legacy flat provider fields if present on disk.
         if self.providers.is_empty() {
@@ -356,6 +415,30 @@ impl AppConfig {
         if let Some(v) = patch.stt_silence_ms {
             self.stt_silence_ms = v;
         }
+        if let Some(v) = patch.stt_language {
+            self.stt_language = v;
+        }
+        if let Some(v) = patch.active_workspace_id {
+            self.active_workspace_id = v;
+        }
+        if let Some(v) = patch.speak_workspace_replies {
+            self.speak_workspace_replies = v;
+        }
+        if let Some(v) = patch.agent_access_mode {
+            self.agent_access_mode = v;
+        }
+        if let Some(v) = patch.live_voice_enabled {
+            self.live_voice_enabled = v;
+        }
+        if let Some(v) = patch.live_voice_name {
+            self.live_voice_name = v;
+        }
+        if let Some(v) = patch.live_screen_vision {
+            self.live_screen_vision = v;
+        }
+        if let Some(v) = patch.tts_engine {
+            self.tts_engine = v;
+        }
         if let Some(v) = patch.shortcuts {
             self.shortcuts = v;
         } else if self.assistant_name.trim() != old_assistant.trim() {
@@ -392,6 +475,14 @@ pub struct ConfigPatch {
     pub active_provider_id: Option<String>,
     pub stt_engine: Option<SttEngineKind>,
     pub stt_silence_ms: Option<u32>,
+    pub stt_language: Option<String>,
+    pub active_workspace_id: Option<String>,
+    pub speak_workspace_replies: Option<bool>,
+    pub agent_access_mode: Option<AgentAccessMode>,
+    pub live_voice_enabled: Option<bool>,
+    pub live_voice_name: Option<String>,
+    pub live_screen_vision: Option<bool>,
+    pub tts_engine: Option<TtsEngineKind>,
 }
 
 /// Canonical folder layout under `~/.local/share/jarvis/` (Linux) or `%APPDATA%/jarvis/` (Windows).

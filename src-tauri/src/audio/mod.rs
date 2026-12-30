@@ -9,8 +9,10 @@
 
 pub mod capture;
 pub mod downloader;
+pub mod gemini_tts;
 pub mod openwakeword;
 pub mod sherpa_ffi;
+pub mod streaming_out;
 pub mod stt;
 pub mod tts;
 pub mod wake_word;
@@ -64,11 +66,12 @@ struct WakeWorkerHandle {
 /// Cached synthesized speech keyed by `(voice_id, text)` -> `(pcm_samples, sample_rate)`.
 type SpeechCache = HashMap<(String, String), (Vec<f32>, u32)>;
 
-/// Coordinates opt-in wake-word listening and interruptible offline TTS playback.
+/// Coordinates opt-in wake-word listening and interruptible offline/neural TTS playback.
 pub struct AudioService {
     mic_active: Arc<AtomicBool>,
     wake_worker: Mutex<Option<WakeWorkerHandle>>,
     playback: PlaybackHandle,
+    cloud_tts_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     speech_cache: Arc<Mutex<SpeechCache>>,
 }
 
@@ -84,6 +87,7 @@ impl AudioService {
             mic_active: Arc::new(AtomicBool::new(false)),
             wake_worker: Mutex::new(None),
             playback: PlaybackHandle::new(),
+            cloud_tts_cancel: Arc::new(Mutex::new(None)),
             speech_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -100,7 +104,7 @@ impl AudioService {
     /// - `AUDIO_GATE_LISTENING`: BOTH wake-word (for `"I am here with you, {user}."`) and all
     ///   enabled shortcuts (built-in + custom) listen on CPU.
     /// - `AUDIO_GATE_SPEAKING`: paused (+ 600 ms echo cooldown) so speaker audio never triggers commands.
-    pub fn start_wake_word<FWake, FShortcut, FTranscript, FErr>(
+    pub fn start_wake_word<FWake, FShortcut, FTranscript, FLivePcm, FErr>(
         &self,
         kws_dir: &Path,
         phrase: &str,
@@ -111,12 +115,14 @@ impl AudioService {
         on_wake: FWake,
         on_shortcut: FShortcut,
         on_transcript: FTranscript,
+        on_live_pcm: FLivePcm,
         on_error: FErr,
     ) -> Result<(), String>
     where
         FWake: Fn() + Send + 'static,
         FShortcut: Fn(String) + Send + 'static,
         FTranscript: Fn(String, bool) + Send + 'static,
+        FLivePcm: Fn(&[f32]) -> bool + Send + 'static,
         FErr: Fn(String) + Send + 'static,
     {
         // Stop any previous worker cleanly first so we never open duplicate mic streams.
@@ -222,6 +228,17 @@ impl AudioService {
                             }
 
                             let gate = audio_gate.load(Ordering::SeqCst);
+
+                            // Real-Time Gemini Live Mode fast-path:
+                            // When awake and a Live Voice session is actively consuming PCM, stream raw
+                            // 16 kHz mic slices directly to `gemini-live-1` and skip loading Whisper STT!
+                            if gate != AUDIO_GATE_SLEEPING && on_live_pcm(&chunk) {
+                                if active_stt.take().is_some() {
+                                    info!(target: "jarvis::stt", "unloaded local STT while Gemini Live voice is active");
+                                }
+                                prev_gate = gate;
+                                continue;
+                            }
 
                             // Siri-style RAM lifecycle:
                             // - Sleeping: immediately unload heavy STT model (~630 MB freed!)
@@ -622,8 +639,51 @@ impl AudioService {
             });
     }
 
-    /// Immediately halts active TTS playback (< 50 ms).
+    /// Streams natural multilingual speech via Gemini Neural TTS (`Fola`, etc.) for ANY AI model.
+    pub fn speak_gemini_tts_async<FStart, FDone, FErr>(
+        &self,
+        api_key: String,
+        voice_name: String,
+        text: String,
+        on_start: FStart,
+        on_done: FDone,
+        on_error: FErr,
+    ) where
+        FStart: FnOnce() + Send + 'static,
+        FDone: FnOnce(bool) + Send + 'static,
+        FErr: FnOnce(String) + Send + 'static,
+    {
+        self.stop_speaking();
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut g) = self.cloud_tts_cancel.lock() {
+            *g = Some(Arc::clone(&cancel));
+        }
+        tauri::async_runtime::spawn(async move {
+            match crate::audio::gemini_tts::stream_gemini_tts_and_play(
+                &api_key,
+                &voice_name,
+                &text,
+                cancel,
+                on_start,
+            )
+            .await
+            {
+                Ok(was_cancelled) => on_done(was_cancelled),
+                Err(err) => {
+                    warn!(target: "jarvis::gemini_tts", error = %err, "Gemini Neural TTS failed");
+                    on_error(err);
+                }
+            }
+        });
+    }
+
+    /// Immediately halts active TTS playback (< 50 ms) for both Piper and Gemini Neural TTS.
     pub fn stop_speaking(&self) {
+        if let Ok(mut g) = self.cloud_tts_cancel.lock() {
+            if let Some(flag) = g.take() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         self.playback.stop();
     }
 

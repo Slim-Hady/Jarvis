@@ -21,7 +21,7 @@ use tracing::{debug, info, warn};
 
 use crate::audio::wake_word::find_sherpa_c_api_lib;
 use crate::providers::keyring::{get_provider_secret, GROQ_API_KEY_ACCOUNT};
-use crate::providers::openai_compat::GROQ_BASE_URL;
+use crate::providers::openai_compat::{shared_http_client, GROQ_BASE_URL};
 
 const VAD_WINDOW_SAMPLES: usize = 512; // 32 ms @ 16 kHz
 /// Real captured mic audio prepended before Silero VAD's detected onset (400 ms @ 16 kHz)
@@ -46,6 +46,9 @@ pub enum SttEngineKind {
 pub struct SttLoadOptions {
     pub engine: SttEngineKind,
     pub silence_ms: u32,
+    /// `"auto"` for automatic multilingual detection (English + German + 99 languages on Groq Whisper),
+    /// or ISO code like `"en"` / `"de"`.
+    pub language: String,
     pub groq_profile_id: Option<String>,
     pub prompt_hints: String,
 }
@@ -55,6 +58,7 @@ impl Default for SttLoadOptions {
         Self {
             engine: SttEngineKind::Offline,
             silence_ms: DEFAULT_STT_SILENCE_MS,
+            language: "auto".to_string(),
             groq_profile_id: None,
             prompt_hints: String::new(),
         }
@@ -63,9 +67,9 @@ impl Default for SttLoadOptions {
 
 /// SNR-gated speech-adaptive gain controller for quiet USB microphones (e.g. `-24 dB`).
 ///
-/// Tracks the quiet ambient noise floor separately from speech bursts so quiet mics are
-/// smoothly boosted into Silero VAD's optimal `-12 dB` range (up to `14x`) WITHOUT ever
-/// amplifying pure room silence or laptop fan hum into false triggers.
+/// Tracks the ambient noise floor separately from sustained speech so quiet mics are
+/// smoothly boosted into Silero VAD's optimal range WITHOUT ever amplifying keyboard
+/// clicks, desk knocks, or laptop fan hum into phantom transcripts.
 struct AdaptiveMicGain {
     noise_rms: f32,
     current_gain: f32,
@@ -75,12 +79,12 @@ impl AdaptiveMicGain {
     fn new() -> Self {
         Self {
             noise_rms: 0.002,
-            current_gain: 3.0,
+            current_gain: 2.5,
         }
     }
 
     fn reset(&mut self) {
-        self.current_gain = self.current_gain.clamp(2.5, 6.0);
+        self.current_gain = self.current_gain.clamp(1.5, 4.0);
     }
 
     fn apply_chunk(&mut self, samples: &[f32], out: &mut Vec<f32>) {
@@ -91,21 +95,24 @@ impl AdaptiveMicGain {
         let rms = (sum_sq / samples.len() as f32).sqrt();
         let peak = samples.iter().fold(0.0_f32, |a, &s| a.max(s.abs()));
 
-        // Update ambient noise floor slowly when signal is quiet.
-        if rms < self.noise_rms * 1.8 || rms < 0.004 {
-            self.noise_rms = (self.noise_rms * 0.92 + rms * 0.08).clamp(0.0005, 0.015);
-            // Gently relax excessive gain during silence so room hum never triggers VAD.
-            let idle_cap = (0.025 / self.noise_rms).clamp(1.0, 6.0);
-            if self.current_gain > idle_cap {
-                self.current_gain = self.current_gain * 0.85 + idle_cap * 0.15;
+        // Reject sharp impulsive clicks (keyboard taps/desk knocks have huge peak/RMS crest factor).
+        let is_impulsive_click = peak > 0.02 && (peak / rms.max(1e-5)) > 12.0;
+
+        if rms < self.noise_rms * 2.0 || rms < 0.0035 || is_impulsive_click {
+            if !is_impulsive_click {
+                self.noise_rms = (self.noise_rms * 0.92 + rms * 0.08).clamp(0.0005, 0.015);
             }
-        } else if rms > self.noise_rms * 2.4 {
-            // Active voice detected above ambient noise floor: normalize into VAD sweet spot (~0.18 RMS).
-            let desired_by_rms = 0.18 / rms.max(0.003);
-            let desired_by_peak = 0.85 / peak.max(0.01);
-            let target_gain = desired_by_rms.min(desired_by_peak).clamp(1.0, 14.0);
-            // Fast attack for quiet mics, smooth release for loud spikes.
-            let alpha = if target_gain > self.current_gain { 0.65 } else { 0.45 };
+            // Keep idle gain conservative (<= 3.0x) so ambient noise never triggers phantom speech.
+            let idle_cap = (0.018 / self.noise_rms).clamp(1.0, 3.0);
+            if self.current_gain > idle_cap {
+                self.current_gain = self.current_gain * 0.80 + idle_cap * 0.20;
+            }
+        } else if rms > self.noise_rms * 3.0 {
+            // Sustained voice above noise floor: lift cleanly into Silero VAD's sweet spot (~0.16 RMS).
+            let desired_by_rms = 0.16 / rms.max(0.004);
+            let desired_by_peak = 0.82 / peak.max(0.012);
+            let target_gain = desired_by_rms.min(desired_by_peak).clamp(1.0, 9.0);
+            let alpha = if target_gain > self.current_gain { 0.55 } else { 0.45 };
             self.current_gain = self.current_gain * (1.0 - alpha) + target_gain * alpha;
         }
 
@@ -160,6 +167,20 @@ pub fn is_stt_hallucination(text: &str, speech_duration_secs: f32) -> bool {
 
     if speech_duration_secs < 0.65 && matches!(lower.as_str(), "thank you" | "you" | "bye" | "hmm" | "uh") {
         return true;
+    }
+
+    // Detect Whisper greedy-decoder repetition loops (e.g. "it's a good game, good, and good, and good...")
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    if words.len() >= 10 {
+        let mut counts = std::collections::HashMap::new();
+        for w in &words {
+            *counts.entry(*w).or_insert(0usize) += 1;
+        }
+        let max_freq = counts.values().copied().max().unwrap_or(0);
+        let unique_ratio = counts.len() as f32 / words.len() as f32;
+        if unique_ratio < 0.32 || (max_freq >= 5 && (max_freq as f32 / words.len() as f32) > 0.35) {
+            return true;
+        }
     }
 
     false
@@ -670,13 +691,13 @@ impl NativeMoonshineStt {
         let mut vad_cfg: SherpaOnnxVadModelConfig = unsafe { std::mem::zeroed() };
         vad_cfg.silero_vad = SherpaOnnxSileroVadModelConfig {
             model: vad_c.as_ptr(),
-            // With SNR-gated AGC feeding ~0.18 RMS speech, 0.34 cleanly separates voice
-            // from laptop fan noise; 1.2s default silence never chops multi-part sentences!
-            threshold: 0.34,
+            // 0.42 rejects keyboard taps, mouse clicks, and fan noise cleanly while capturing
+            // real voice lifted by SNR-gated AGC; supports up to 30s continuous speech.
+            threshold: 0.42,
             min_silence_duration: silence_secs,
-            min_speech_duration: 0.22,
+            min_speech_duration: 0.25,
             window_size: VAD_WINDOW_SAMPLES as i32,
-            max_speech_duration: 25.0,
+            max_speech_duration: 30.0,
         };
         vad_cfg.sample_rate = 16_000;
         vad_cfg.num_threads = 1;
@@ -761,7 +782,17 @@ impl NativeMoonshineStt {
                 };
                 rec_cfg.model_config.tokens = tok_c.as_ptr();
                 owned_cstrings.extend([enc_c, dec_c, tok_c, lang_c, task_c]);
-                backend_label = "Whisper base.en (int8)";
+                let fname = encoder
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("whisper");
+                backend_label = if fname.contains("distil-small") {
+                    "Distil-Whisper small.en (int8)"
+                } else if fname.contains("small") {
+                    "Whisper small.en (int8)"
+                } else {
+                    "Whisper base.en (int8)"
+                };
             }
             SttBackendFiles::ParakeetTdt {
                 encoder,
@@ -945,8 +976,15 @@ impl NativeMoonshineStt {
                             let peak = seg_slice
                                 .iter()
                                 .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
-                            // Ignore near-silent room-noise blips (< 0.025 after 2.5x gain).
-                            if peak >= 0.025 {
+                            let seg_rms = (seg_slice.iter().map(|&s| s * s).sum::<f32>()
+                                / n.max(1) as f32)
+                                .sqrt();
+                            let seg_dur = n as f32 / 16_000.0;
+                            let is_click =
+                                seg_dur < 0.45 && (peak / seg_rms.max(1e-5)) > 11.0;
+                            // Strict speech-energy gate: ignore quiet background hum & impulsive clicks
+                            // so Jarvis never hallucinates words you did not say.
+                            if peak >= 0.035 && seg_rms >= 0.014 && !is_click {
                                 // Prepend up to 320 ms of real mic audio captured right before
                                 // VAD triggered so leading consonants ("J" in "Jarvis") are preserved.
                                 let mut pre_roll: Vec<f32> = Vec::new();
@@ -1109,19 +1147,22 @@ impl NativeMoonshineStt {
 
         let wav_bytes = encode_pcm16_wav_in_memory(samples, 16_000);
         let boundary = "----JarvisWhisperBoundary9f8e7d6c";
-        let body = build_groq_whisper_multipart(boundary, &wav_bytes, &self.options.prompt_hints);
+        let body = build_groq_whisper_multipart(
+            boundary,
+            &wav_bytes,
+            &self.options.language,
+            &self.options.prompt_hints,
+        );
         let url = format!("{GROQ_BASE_URL}/audio/transcriptions");
         let content_type = format!("multipart/form-data; boundary={boundary}");
 
         let text = tauri::async_runtime::block_on(async move {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .user_agent("Jarvis-Desktop/0.1")
-                .build()
-                .map_err(|e| format!("Failed to build HTTP client for Groq STT: {e}"))?;
+            // Reuse warm keep-alive HTTP/2 pool so Groq STT skips cold TLS handshakes!
+            let client = shared_http_client();
 
             let resp = client
                 .post(&url)
+                .timeout(Duration::from_secs(12))
                 .header("Authorization", format!("Bearer {}", api_key.trim()))
                 .header("Content-Type", content_type)
                 .body(body)
@@ -1187,7 +1228,12 @@ pub fn encode_pcm16_wav_in_memory(samples: &[f32], sample_rate: u32) -> Vec<u8> 
     out
 }
 
-fn build_groq_whisper_multipart(boundary: &str, wav_bytes: &[u8], prompt_hints: &str) -> Vec<u8> {
+fn build_groq_whisper_multipart(
+    boundary: &str,
+    wav_bytes: &[u8],
+    language: &str,
+    prompt_hints: &str,
+) -> Vec<u8> {
     let mut body = Vec::with_capacity(wav_bytes.len() + 1024);
 
     let push_field = |buf: &mut Vec<u8>, name: &str, value: &str| {
@@ -1198,7 +1244,10 @@ fn build_groq_whisper_multipart(boundary: &str, wav_bytes: &[u8], prompt_hints: 
     };
 
     push_field(&mut body, "model", "whisper-large-v3-turbo");
-    push_field(&mut body, "language", "en");
+    let lang = language.trim().to_ascii_lowercase();
+    if !lang.is_empty() && lang != "auto" {
+        push_field(&mut body, "language", &lang);
+    }
     push_field(&mut body, "temperature", "0");
     push_field(&mut body, "response_format", "json");
     if !prompt_hints.trim().is_empty() {
@@ -1378,10 +1427,14 @@ mod tests {
     }
 
     #[test]
-    fn hallucination_filter_drops_foreign_and_blank_tags() {
+    fn hallucination_filter_drops_foreign_blank_and_repetition_loops() {
         assert!(is_stt_hallucination("(speaks in foreign language)", 1.5));
         assert!(is_stt_hallucination("[BLANK_AUDIO]", 0.5));
         assert!(is_stt_hallucination("Thank you.", 0.4));
+        assert!(is_stt_hallucination(
+            "it's a good game, it's a good game, good, and good, and good, and good, and good",
+            3.0
+        ));
         assert!(!is_stt_hallucination("Jarvis hide", 0.9));
         assert!(!is_stt_hallucination("Open a new tab in Firefox", 1.8));
     }
