@@ -119,6 +119,10 @@ fn load_session(env: &Environment, path: &Path) -> Result<Session, String> {
         .map_err(|e| format!("ORT optimization error: {e}"))?
         .with_intra_threads(1)
         .map_err(|e| format!("ORT thread config error: {e}"))?
+        .with_inter_threads(1)
+        .map_err(|e| format!("ORT inter-thread config error: {e}"))?
+        .with_memory_pattern(false)
+        .map_err(|e| format!("ORT memory pattern config error: {e}"))?
         .commit_from_file(path)
         .map_err(|e| format!("Failed to load ONNX model {}: {e}", path.display()))
 }

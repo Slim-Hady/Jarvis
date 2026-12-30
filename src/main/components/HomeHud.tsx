@@ -140,10 +140,10 @@ export function HomeHud({
               type="button"
               className={`live-screen-btn ${liveScreenVision ? "active" : ""}`}
               onClick={() => onToggleScreenVision(!liveScreenVision)}
-              title="Stream 1 FPS screen frames during Gemini Live so Jarvis can watch and explain your screen continuously"
+              title="Low-power adaptive screen vision during Gemini Live (captures only when screen changes; off by default to keep CPU cool)"
             >
               <span className={`mini-dot ${liveScreenVision ? "on" : ""}`} />
-              Screen Eyes: {liveScreenVision ? "Live 1 FPS" : "Off"}
+              Screen Eyes: {liveScreenVision ? "Smart On" : "Off"}
             </button>
           </div>
         )}

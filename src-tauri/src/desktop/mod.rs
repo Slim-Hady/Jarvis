@@ -511,7 +511,9 @@ pub fn open_browser_tab(
                 .spawn(),
         };
 
-        spawn_result.map_err(|e| format!("Could not open browser tab '{target_url}': {e}"))?;
+        let child = spawn_result
+            .map_err(|e| format!("Could not open browser tab '{target_url}': {e}"))?;
+        crate::os_util::reap_child_in_background(child);
         Ok(summary)
     }
 
@@ -537,13 +539,14 @@ pub fn open_browser_tab(
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
+        let child = Command::new("open")
             .arg(&target_url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Could not open browser tab '{target_url}': {e}"))?;
+        crate::os_util::reap_child_in_background(child);
         Ok(summary)
     }
 }

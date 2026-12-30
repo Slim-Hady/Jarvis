@@ -486,6 +486,7 @@ pub fn hide_companion(app: &AppHandle) {
             if let Err(err) = companion.destroy() {
                 warn!(target: "jarvis::window", error = %err, "failed to destroy floating orb window");
             }
+            crate::os_util::trim_process_heap();
             debug!(target: "jarvis::window", "floating HUD orb destroyed (WebView RAM freed)");
         }
     });
@@ -633,11 +634,15 @@ pub fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
             let runtime = app.state::<AppRuntime>();
             if runtime.config_snapshot().run_in_background {
                 // Zero-WebView background tray mode (`ADR-UI-06`): allow main WebView to destroy
-                // so ~310 MB of WebKitWebProcess RAM is freed immediately while tray & audio keep running!
+                // so ~200+ MB of WebKitWebProcess RAM is freed immediately while tray & audio keep running!
                 info!(
                     target: "jarvis::window",
-                    "main window closed to system tray (destroying WebView to free ~310 MB RAM)"
+                    "main window closed to system tray (destroying WebView to free RAM)"
                 );
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    crate::os_util::trim_process_heap();
+                });
             } else {
                 api.prevent_close();
                 info!(
@@ -686,15 +691,16 @@ pub fn open_folder_in_file_manager(dir: &Path) -> Result<(), String> {
     }
 
     #[cfg(target_os = "linux")]
-    let status = Command::new("xdg-open").arg(dir).spawn();
+    let child = Command::new("xdg-open").arg(dir).spawn();
 
     #[cfg(target_os = "windows")]
-    let status = Command::new("explorer").arg(dir).spawn();
+    let child = Command::new("explorer").arg(dir).spawn();
 
     #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg(dir).spawn();
+    let child = Command::new("open").arg(dir).spawn();
 
-    status.map_err(|e| format!("Failed to open folder {}: {e}", dir.display()))?;
+    let spawned = child.map_err(|e| format!("Failed to open folder {}: {e}", dir.display()))?;
+    crate::os_util::reap_child_in_background(spawned);
     info!(target: "jarvis::window", path = %dir.display(), "opened assets folder in file manager");
     Ok(())
 }

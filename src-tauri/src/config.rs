@@ -563,6 +563,9 @@ pub fn load_or_init_config(paths: &AppPaths) -> Result<LoadedConfig, String> {
     match serde_json::from_str::<AppConfig>(&raw) {
         Ok(mut config) => {
             config.sanitize();
+            // Always start a fresh launch with continuous Screen Eyes OFF so Jarvis never
+            // silently burns CPU, fan, or video tokens until the user explicitly toggles it on (`ADR-LV-08`).
+            config.live_screen_vision = false;
             Ok(LoadedConfig {
                 config,
                 warning: None,

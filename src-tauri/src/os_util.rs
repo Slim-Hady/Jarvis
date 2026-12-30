@@ -122,13 +122,14 @@ pub fn open_url_in_default_browser(raw: &str) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        command(opener)
+        let child = command(opener)
             .arg(&normalized)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Could not open URL '{normalized}': {e}"))?;
+        reap_child_in_background(child);
         Ok(())
     }
 }
@@ -150,8 +151,10 @@ pub fn spawn_app_command(bin: &str, full_args: &[String]) -> Result<(), String> 
         if let Some(home) = dirs::home_dir() {
             cmd.current_dir(home);
         }
-        cmd.spawn()
+        let child = cmd
+            .spawn()
             .map_err(|e| format!("Could not open '{trimmed}': {e}"))?;
+        reap_child_in_background(child);
         Ok(())
     }
 
@@ -221,6 +224,37 @@ pub fn spawn_app_command(bin: &str, full_args: &[String]) -> Result<(), String> 
         Err(format!(
             "Could not open '{trimmed}': application not found on this PC"
         ))
+    }
+}
+
+/// Reaps a detached child process on a tiny background thread so launched browsers
+/// and apps never linger as `<defunct>` zombie processes on Linux/macOS (`ADR-CC-06`).
+pub fn reap_child_in_background(#[allow(unused_mut)] mut child: std::process::Child) {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::thread::Builder::new()
+            .name("jarvis-reaper".to_string())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = child;
+    }
+}
+
+/// Returns unused glibc heap pages back to the OS immediately on Linux (`ADR-UI-08`).
+pub fn trim_process_heap() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        unsafe {
+            malloc_trim(0);
+        }
     }
 }
 

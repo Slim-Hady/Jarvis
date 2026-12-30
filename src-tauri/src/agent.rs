@@ -18,7 +18,8 @@ use tracing::{info, warn};
 use crate::browser_bridge::{BrowserBridge, BrowserStateSnapshot};
 use crate::computer_control::{
     capture_desktop_screen, capture_screen_luma_thumb, capture_verification_screen,
-    compute_frame_diff_pct, delegate_coding_task, edit_local_file, edit_video_with_ffmpeg,
+    capture_verification_screen_with_thumb, compute_frame_diff_pct, delegate_coding_task,
+    edit_local_file, edit_video_with_ffmpeg,
     find_files_matching, list_directory, open_local_file_in_viewer, os_click, os_hotkey,
     os_scroll, os_type, run_shell_command, write_local_file,
 };
@@ -1186,10 +1187,15 @@ async fn execute_single_tool(
             let res = tokio::task::spawn_blocking(move || os_click(x, y, &btn, dbl))
                 .await
                 .map_err(|e| format!("OS click failed: {e}"))??;
-            // Wait briefly for the UI/page to react, measure pixel diff, and AUTOMATICALLY
-            // capture a gridded verification screenshot with a RED CROSSHAIR at (x, y)!
-            tokio::time::sleep(Duration::from_millis(750)).await;
-            let after_thumb = capture_screen_luma_thumb().await;
+            // Wait briefly for the UI/page to react, then capture ONE post-click screenshot
+            // in pure Rust returning BOTH the 160×60 luma thumb (pixel diff) AND the gridded
+            // red-crosshair verification JPEG (`ADR-CC-06` — cuts screenshots per click from 3 → 2).
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let post = capture_verification_screen_with_thumb(Some((x, y))).await;
+            let (vision_cap, after_thumb) = match post {
+                Ok((cap, thumb)) => (Some(cap), thumb),
+                Err(_) => (None, None),
+            };
             let diff_pct = match (before_thumb.as_deref(), after_thumb.as_deref()) {
                 (Some(b), Some(a)) => Some(compute_frame_diff_pct(b, a)),
                 _ => None,
@@ -1201,8 +1207,8 @@ async fn execute_single_tool(
                 Some(p) => format!("Visual change detected: {p:.1}% of the screen updated after the click."),
                 None => String::new(),
             };
-            let vision_frame = match capture_verification_screen(Some((x, y))).await {
-                Ok(cap) => Some((
+            let vision_frame = vision_cap.map(|cap| {
+                (
                     format!(
                         "POST-CLICK VERIFICATION SCREENSHOT: The RED CROSSHAIR `CLICK({x},{y})` shows the exact spot clicked. {diff_note}\n\
                          STOP AND VERIFY CAREFULLY:\n\
@@ -1210,9 +1216,8 @@ async fn execute_single_tool(
                          2. If wrong or missed, self-correct right now (click the exact grid coordinates OR use `browser_control(action: \"navigate\", url: ...)` to navigate the SAME tab directly!) — NEVER lie and claim it worked!"
                     ),
                     cap.data_url,
-                )),
-                Err(_) => None,
-            };
+                )
+            });
             let obs = if diff_note.is_empty() {
                 format!("{res}. Post-click verification screenshot attached — INSPECT IT before replying!")
             } else {

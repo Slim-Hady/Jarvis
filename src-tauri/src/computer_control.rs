@@ -8,8 +8,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
@@ -193,7 +197,26 @@ fn find_first_binary(names: &[&str]) -> Option<String> {
 }
 
 /// Detects primary and total multi-monitor logical dimensions across Linux, Windows, and macOS (`ADR-CC-04`).
+/// Cached for 30 seconds so screen vision never spawns `cosmic-randr`/`xrandr` on every frame (`ADR-CC-06`).
 pub fn detect_display_layout() -> DisplayLayout {
+    static LAYOUT_CACHE: OnceLock<Mutex<Option<(Instant, DisplayLayout)>>> = OnceLock::new();
+    let cache = LAYOUT_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, ref cached)) = *guard {
+            if at.elapsed() < Duration::from_secs(30) {
+                return cached.clone();
+            }
+        }
+    }
+
+    let fresh = detect_display_layout_uncached();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
+fn detect_display_layout_uncached() -> DisplayLayout {
     #[cfg(target_os = "linux")]
     {
         if let Ok(out) = std::process::Command::new("cosmic-randr")
@@ -620,28 +643,51 @@ pub async fn capture_verification_screen(
     capture_desktop_screen_with_overlay(1920, 78, true, clicked).await
 }
 
-/// Captures a compact gridded JPEG frame (`≤ 1440px`, quality `68`) ready
-/// for 1 FPS real-time Gemini Live screen streaming (`realtimeInput.video`).
-pub async fn capture_live_screen_jpeg() -> Result<(Vec<u8>, u32, u32), String> {
+/// Captures BOTH a post-click gridded/crosshaired verification screenshot AND its 160×60
+/// grayscale luma thumbnail from a **single** pure-Rust decode (`ADR-CC-06`).
+pub async fn capture_verification_screen_with_thumb(
+    clicked: Option<(i32, i32)>,
+) -> Result<(ScreenCapture, Option<Vec<u8>>), String> {
     let layout = detect_display_layout();
     tokio::task::spawn_blocking(move || {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "jarvis_live_vision_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        fs::create_dir_all(&tmp_dir)
-            .map_err(|e| format!("Create temp capture dir failed: {e}"))?;
+        let tmp_dir = make_temp_capture_dir("jarvis_verify")?;
         let res = capture_raw_screenshot_file(&tmp_dir).and_then(|raw_path| {
-            encode_downscaled_jpeg_bytes(&raw_path, layout, 1440, 68, true, None)
+            encode_downscaled_jpeg_with_thumb(&raw_path, layout, 1920, 78, true, clicked)
         });
         let _ = fs::remove_dir_all(&tmp_dir);
-        res.map(|(bytes, _mime, w, h)| (bytes, w, h))
+        res
+    })
+    .await
+    .map_err(|e| format!("Verification screen capture task failed: {e}"))?
+}
+
+/// Captures a compact ambient JPEG frame (`≤ 960px`, quality `60`, no grid overhead) AND
+/// its 160×60 luma thumbnail from a single pure-Rust decode for low-CPU adaptive Screen Eyes (`ADR-LV-08`).
+pub async fn capture_live_screen_jpeg_with_thumb() -> Result<(Vec<u8>, Option<Vec<u8>>, u32, u32), String>
+{
+    let layout = detect_display_layout();
+    tokio::task::spawn_blocking(move || {
+        let tmp_dir = make_temp_capture_dir("jarvis_live_vision")?;
+        let res = capture_raw_screenshot_file(&tmp_dir).and_then(|raw_path| {
+            encode_downscaled_jpeg_bytes_with_thumb(&raw_path, layout, 960, 60, false, None)
+        });
+        let _ = fs::remove_dir_all(&tmp_dir);
+        res.map(|(bytes, thumb, _mime, w, h)| (bytes, thumb, w, h))
     })
     .await
     .map_err(|e| format!("Live screen capture task failed: {e}"))?
+}
+
+fn make_temp_capture_dir(prefix: &str) -> Result<PathBuf, String> {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "{prefix}_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::create_dir_all(&tmp_dir).map_err(|e| format!("Create temp capture dir failed: {e}"))?;
+    Ok(tmp_dir)
 }
 
 /// Captures the desktop screen with configurable max width, quality, grid overlay, and click crosshair.
@@ -666,58 +712,38 @@ fn capture_desktop_screen_blocking(
     draw_grid: bool,
     crosshair: Option<(i32, i32)>,
 ) -> Result<ScreenCapture, String> {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "jarvis_vision_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("Create temp capture dir failed: {e}"))?;
+    let tmp_dir = make_temp_capture_dir("jarvis_vision")?;
 
     let result = capture_raw_screenshot_file(&tmp_dir).and_then(|raw_path| {
-        encode_downscaled_jpeg(&raw_path, layout, max_width, quality, draw_grid, crosshair)
+        encode_downscaled_jpeg_with_thumb(&raw_path, layout, max_width, quality, draw_grid, crosshair)
+            .map(|(cap, _thumb)| cap)
     });
 
     let _ = fs::remove_dir_all(&tmp_dir);
     result
 }
 
-/// Captures a tiny 160×60 grayscale luma thumbnail for ultra-fast before/after pixel-diff
-/// verification around OS clicks (`ADR-CC-04`).
+/// Captures a tiny 160×60 grayscale luma thumbnail in pure Rust (zero Python spawn)
+/// for ultra-fast before/after pixel-diff verification around OS clicks (`ADR-CC-06`).
 pub async fn capture_screen_luma_thumb() -> Option<Vec<u8>> {
     tokio::task::spawn_blocking(|| {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "jarvis_thumb_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        if fs::create_dir_all(&tmp_dir).is_err() {
-            return None;
-        }
-        let thumb = capture_raw_screenshot_file(&tmp_dir).ok().and_then(|raw| {
-            let out = crate::os_util::command("python3")
-                .args([
-                    "-c",
-                    "import sys; from PIL import Image; im=Image.open(sys.argv[1]).convert('L').resize((160,60)); sys.stdout.buffer.write(im.tobytes())",
-                    &raw.to_string_lossy(),
-                ])
-                .output()
-                .ok()?;
-            if out.status.success() && out.stdout.len() == 160 * 60 {
-                Some(out.stdout)
-            } else {
-                None
-            }
-        });
+        let tmp_dir = make_temp_capture_dir("jarvis_thumb").ok()?;
+        let thumb = capture_raw_screenshot_file(&tmp_dir)
+            .ok()
+            .and_then(|raw| image::open(&raw).ok())
+            .map(|img| extract_luma_thumb(&img));
         let _ = fs::remove_dir_all(&tmp_dir);
         thumb
     })
     .await
     .ok()
     .flatten()
+}
+
+fn extract_luma_thumb(img: &DynamicImage) -> Vec<u8> {
+    img.resize_exact(160, 60, FilterType::Nearest)
+        .to_luma8()
+        .into_raw()
 }
 
 /// Computes the percentage (`0.0..=100.0`) of thumbnail pixels that changed meaningfully
@@ -860,192 +886,255 @@ fn find_newest_image_in(dir: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-fn encode_downscaled_jpeg_bytes(
+/// Pure-Rust in-process image decode, fast bilinear resize, optional 0..1000 cyan grid &
+/// red click crosshair overlay, 160×60 luma thumbnail extraction, and in-memory JPEG encoding (`ADR-CC-06`).
+/// Zero Python/Pillow subprocesses; identical speed and output on Windows, Linux, and macOS.
+fn encode_downscaled_jpeg_bytes_with_thumb(
     raw_path: &Path,
     layout: DisplayLayout,
     max_width: u32,
     quality: u8,
     draw_grid: bool,
     crosshair: Option<(i32, i32)>,
-) -> Result<(Vec<u8>, &'static str, u32, u32), String> {
-    let jpeg_path = raw_path.with_extension("small.jpg");
-
-    let py_code = r#"
-import sys
-from PIL import Image, ImageDraw
-src, dst, max_w, qual, grid_flag, cx_s, cy_s = sys.argv[1:8]
-max_w, qual = int(max_w), int(qual)
-im = Image.open(src).convert("RGBA")
-w, h = im.size
-if w > max_w:
-    nh = max(1, int(h * max_w / w))
-    im = im.resize((max_w, nh), Image.Resampling.LANCZOS)
-    w, h = im.size
-
-overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-draw = ImageDraw.Draw(overlay)
-
-if grid_flag == "1":
-    # Subtle 50-unit guide lines + crisp 100-unit 0..1000 coordinate ruler grid
-    for step in range(50, 1000, 50):
-        x = int(round(w * step / 1000.0))
-        y = int(round(h * step / 1000.0))
-        major = (step % 100 == 0)
-        color = (0, 220, 255, 115) if major else (0, 220, 255, 45)
-        draw.line([(x, 0), (x, h)], fill=color, width=1)
-        draw.line([(0, y), (w, y)], fill=color, width=1)
-        if major:
-            lbl = str(step)
-            # Top & bottom X labels
-            draw.rectangle([(x - 14, 2), (x + 14, 15)], fill=(0, 0, 0, 175))
-            draw.text((x - 11, 3), lbl, fill=(0, 240, 255, 240))
-            draw.rectangle([(x - 14, h - 16), (x + 14, h - 3)], fill=(0, 0, 0, 175))
-            draw.text((x - 11, h - 15), lbl, fill=(0, 240, 255, 240))
-            # Left & mid Y labels
-            draw.rectangle([(2, y - 7), (30, y + 6)], fill=(0, 0, 0, 175))
-            draw.text((4, y - 6), lbl, fill=(0, 240, 255, 240))
-            mid_x = w // 2
-            draw.rectangle([(mid_x - 14, y - 7), (mid_x + 14, y + 6)], fill=(0, 0, 0, 165))
-            draw.text((mid_x - 11, y - 6), lbl, fill=(0, 240, 255, 235))
-
-if cx_s != "none" and cy_s != "none":
-    cx_n = max(0, min(1000, int(cx_s)))
-    cy_n = max(0, min(1000, int(cy_s)))
-    px = int(round(w * cx_n / 1000.0))
-    py = int(round(h * cy_n / 1000.0))
-    r = 16
-    draw.ellipse([(px - r, py - r), (px + r, py + r)], outline=(255, 40, 40, 255), width=3)
-    draw.line([(px - 24, py), (px + 24, py)], fill=(255, 40, 40, 255), width=2)
-    draw.line([(px, py - 24), (px, py + 24)], fill=(255, 40, 40, 255), width=2)
-    tag = f"CLICK({cx_n},{cy_n})"
-    tx = min(max(4, px + 18), max(4, w - 110))
-    ty = max(4, py - 22)
-    draw.rectangle([(tx - 3, ty - 2), (tx + len(tag) * 6 + 6, ty + 13)], fill=(180, 0, 0, 225))
-    draw.text((tx, ty), tag, fill=(255, 255, 255, 255))
-
-out = Image.alpha_composite(im, overlay).convert("RGB")
-out.save(dst, "JPEG", quality=qual, optimize=True)
-print(f"{out.size[0]}x{out.size[1]}")
-"#;
-
-    let mut img_w = layout.total_w;
-    let mut img_h = layout.total_h;
-    let mut mime: &'static str = "image/jpeg";
-    let mut bytes_path = raw_path.to_path_buf();
-    let mut encoded = false;
-
-    let grid_arg = if draw_grid { "1" } else { "0" };
-    let (cx_arg, cy_arg) = match crosshair {
-        Some((x, y)) => (x.to_string(), y.to_string()),
-        None => ("none".to_string(), "none".to_string()),
+) -> Result<(Vec<u8>, Option<Vec<u8>>, &'static str, u32, u32), String> {
+    let decoded = match image::open(raw_path) {
+        Ok(im) => im,
+        Err(err) => {
+            warn!(target: "jarvis::vision", error = %err, "pure-Rust image decode failed; returning raw bytes");
+            let mime = if raw_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.eq_ignore_ascii_case("png"))
+                .unwrap_or(false)
+            {
+                "image/png"
+            } else {
+                "image/jpeg"
+            };
+            let bytes =
+                fs::read(raw_path).map_err(|e| format!("Failed to read screenshot bytes: {e}"))?;
+            return Ok((bytes, None, mime, layout.total_w, layout.total_h));
+        }
     };
 
-    if let Ok(out) = crate::os_util::command("python3")
-        .args([
-            "-c",
-            py_code,
-            &raw_path.to_string_lossy(),
-            &jpeg_path.to_string_lossy(),
-            &max_width.to_string(),
-            &quality.to_string(),
-            grid_arg,
-            &cx_arg,
-            &cy_arg,
-        ])
-        .output()
-    {
-        if out.status.success() && jpeg_path.is_file() {
-            let dim_str = String::from_utf8_lossy(&out.stdout);
-            if let Some((ws, hs)) = dim_str.trim().split_once('x') {
-                if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
-                    img_w = w;
-                    img_h = h;
-                }
-            }
-            bytes_path = jpeg_path.clone();
-            encoded = true;
-        }
-    }
-
-    // Cross-OS fallback #1: `ffmpeg` (works on Windows/macOS/Linux without Python Pillow)
-    if !encoded {
-        let qv = (((100u32.saturating_sub(quality as u32)) * 28) / 100).clamp(2, 31);
-        if let Ok(status) = crate::os_util::command("ffmpeg")
-            .args([
-                "-y",
-                "-loglevel",
-                "error",
-                "-i",
-                &raw_path.to_string_lossy(),
-                "-vf",
-                &format!("scale='min({max_width},iw)':-2"),
-                "-q:v",
-                &qv.to_string(),
-                "-frames:v",
-                "1",
-                &jpeg_path.to_string_lossy(),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            if status.success() && jpeg_path.is_file() {
-                bytes_path = jpeg_path.clone();
-                encoded = true;
-            }
-        }
-    }
-
-    // Cross-OS fallback #2: macOS built-in `sips`
-    #[cfg(target_os = "macos")]
-    if !encoded {
-        if let Ok(status) = std::process::Command::new("sips")
-            .args([
-                "-s",
-                "format",
-                "jpeg",
-                "-Z",
-                &max_width.to_string(),
-                &raw_path.to_string_lossy(),
-                "--out",
-                &jpeg_path.to_string_lossy(),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            if status.success() && jpeg_path.is_file() {
-                bytes_path = jpeg_path.clone();
-                encoded = true;
-            }
-        }
-    }
-
-    if !encoded
-        && raw_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.eq_ignore_ascii_case("png"))
-            .unwrap_or(false)
-    {
-        mime = "image/png";
-    }
-
-    let bytes =
-        fs::read(&bytes_path).map_err(|e| format!("Failed to read screenshot bytes: {e}"))?;
-    Ok((bytes, mime, img_w, img_h))
+    let thumb = Some(extract_luma_thumb(&decoded));
+    let (bytes, img_w, img_h) =
+        render_and_encode_jpeg(&decoded, max_width, quality, draw_grid, crosshair)?;
+    Ok((bytes, thumb, "image/jpeg", img_w, img_h))
 }
 
-fn encode_downscaled_jpeg(
+fn render_and_encode_jpeg(
+    decoded: &DynamicImage,
+    max_width: u32,
+    quality: u8,
+    draw_grid: bool,
+    crosshair: Option<(i32, i32)>,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let mut rgb: RgbImage = if decoded.width() > max_width {
+        let nh = ((decoded.height() as u64 * max_width as u64) / decoded.width().max(1) as u64)
+            .max(1) as u32;
+        decoded.resize_exact(max_width, nh, FilterType::Triangle).to_rgb8()
+    } else {
+        decoded.to_rgb8()
+    };
+
+    let (w, h) = rgb.dimensions();
+    if draw_grid {
+        draw_coordinate_grid(&mut rgb);
+    }
+    if let Some((cx_n, cy_n)) = crosshair {
+        draw_click_crosshair(&mut rgb, cx_n, cy_n);
+    }
+
+    let mut out_bytes = Vec::with_capacity(((w * h) / 10) as usize);
+    let mut enc = JpegEncoder::new_with_quality(&mut out_bytes, quality.clamp(30, 95));
+    enc.encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
+        .map_err(|e| format!("JPEG encoding failed: {e}"))?;
+
+    Ok((out_bytes, w, h))
+}
+
+#[inline]
+fn blend_pixel(img: &mut RgbImage, x: i32, y: i32, color: [u8; 3], alpha: u8) {
+    if x < 0 || y < 0 {
+        return;
+    }
+    let (ux, uy) = (x as u32, y as u32);
+    if ux >= img.width() || uy >= img.height() {
+        return;
+    }
+    let p = img.get_pixel_mut(ux, uy);
+    let a = alpha as u16;
+    let inv = 255 - a;
+    p.0[0] = ((p.0[0] as u16 * inv + color[0] as u16 * a) / 255) as u8;
+    p.0[1] = ((p.0[1] as u16 * inv + color[1] as u16 * a) / 255) as u8;
+    p.0[2] = ((p.0[2] as u16 * inv + color[2] as u16 * a) / 255) as u8;
+}
+
+fn fill_rect_alpha(img: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, color: [u8; 3], alpha: u8) {
+    let min_x = x0.max(0);
+    let max_x = x1.min(img.width() as i32 - 1);
+    let min_y = y0.max(0);
+    let max_y = y1.min(img.height() as i32 - 1);
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            blend_pixel(img, x, y, color, alpha);
+        }
+    }
+}
+
+/// Tiny crisp 3×5 bitmap glyphs for grid/crosshair labels (`0-9`, `C`, `L`, `I`, `K`, `(`, `)`, `,`).
+fn glyph_3x5(ch: char) -> [u8; 5] {
+    match ch {
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b001, 0b010, 0b010],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        'C' => [0b111, 0b100, 0b100, 0b100, 0b111],
+        'L' => [0b100, 0b100, 0b100, 0b100, 0b111],
+        'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        'K' => [0b101, 0b101, 0b110, 0b101, 0b101],
+        '(' => [0b010, 0b100, 0b100, 0b100, 0b010],
+        ')' => [0b010, 0b001, 0b001, 0b001, 0b010],
+        ',' => [0b000, 0b000, 0b000, 0b010, 0b100],
+        _ => [0, 0, 0, 0, 0],
+    }
+}
+
+fn draw_badge_text(
+    img: &mut RgbImage,
+    x: i32,
+    y: i32,
+    text: &str,
+    scale: i32,
+    fg: [u8; 3],
+    bg: [u8; 3],
+    bg_alpha: u8,
+) {
+    let char_w = 4 * scale;
+    let total_w = (text.len() as i32 * char_w).saturating_sub(scale);
+    let total_h = 5 * scale;
+    fill_rect_alpha(img, x - 3, y - 2, x + total_w + 2, y + total_h + 1, bg, bg_alpha);
+    let mut cx = x;
+    for ch in text.chars() {
+        let rows = glyph_3x5(ch);
+        for (ry, bits) in rows.iter().enumerate() {
+            for rx in 0..3 {
+                if (bits >> (2 - rx)) & 1 == 1 {
+                    for sy in 0..scale {
+                        for sx in 0..scale {
+                            let px = cx + rx * scale + sx;
+                            let py = y + ry as i32 * scale + sy;
+                            if px >= 0 && py >= 0 && (px as u32) < img.width() && (py as u32) < img.height() {
+                                img.put_pixel(px as u32, py as u32, Rgb(fg));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cx += char_w;
+    }
+}
+
+fn draw_coordinate_grid(img: &mut RgbImage) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    if w < 100 || h < 100 {
+        return;
+    }
+    let cyan = [0u8, 225u8, 255u8];
+    let label_fg = [0u8, 245u8, 255u8];
+    let label_bg = [0u8, 0u8, 0u8];
+
+    for step in (50..1000).step_by(50) {
+        let x = ((w as f64 * step as f64) / 1000.0).round() as i32;
+        let y = ((h as f64 * step as f64) / 1000.0).round() as i32;
+        let major = step % 100 == 0;
+        let alpha = if major { 115u8 } else { 45u8 };
+
+        for py in 0..h {
+            blend_pixel(img, x, py, cyan, alpha);
+        }
+        for px in 0..w {
+            blend_pixel(img, px, y, cyan, alpha);
+        }
+
+        if major {
+            let lbl = step.to_string();
+            // Top & bottom X labels
+            draw_badge_text(img, x - 11, 4, &lbl, 2, label_fg, label_bg, 180);
+            draw_badge_text(img, x - 11, h - 16, &lbl, 2, label_fg, label_bg, 180);
+            // Left & center Y labels
+            draw_badge_text(img, 5, y - 5, &lbl, 2, label_fg, label_bg, 180);
+            draw_badge_text(img, w / 2 - 11, y - 5, &lbl, 2, label_fg, label_bg, 165);
+        }
+    }
+}
+
+fn draw_click_crosshair(img: &mut RgbImage, cx_n: i32, cy_n: i32) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let cx = cx_n.clamp(0, 1000);
+    let cy = cy_n.clamp(0, 1000);
+    let px = ((w as f64 * cx as f64) / 1000.0).round() as i32;
+    let py = ((h as f64 * cy as f64) / 1000.0).round() as i32;
+    let red = Rgb([255u8, 40u8, 40u8]);
+
+    // Ring (r = 15..=17)
+    for dy in -18..=18 {
+        for dx in -18..=18 {
+            let d2 = dx * dx + dy * dy;
+            if (14 * 14..=17 * 17).contains(&d2) {
+                let x = px + dx;
+                let y = py + dy;
+                if x >= 0 && y >= 0 && x < w && y < h {
+                    img.put_pixel(x as u32, y as u32, red);
+                }
+            }
+        }
+    }
+    // Crosshair lines (±24 px, 2 px thick)
+    for d in -24..=24 {
+        for t in 0..=1 {
+            let hx = px + d;
+            let hy = py + t;
+            if hx >= 0 && hy >= 0 && hx < w && hy < h {
+                img.put_pixel(hx as u32, hy as u32, red);
+            }
+            let vx = px + t;
+            let vy = py + d;
+            if vx >= 0 && vy >= 0 && vx < w && vy < h {
+                img.put_pixel(vx as u32, vy as u32, red);
+            }
+        }
+    }
+    let tag = format!("CLICK({cx},{cy})");
+    let tx = (px + 20).clamp(4, (w - 130).max(4));
+    let ty = (py - 22).clamp(4, (h - 20).max(4));
+    draw_badge_text(img, tx, ty, &tag, 2, [255, 255, 255], [185, 0, 0], 225);
+}
+
+fn encode_downscaled_jpeg_with_thumb(
     raw_path: &Path,
     layout: DisplayLayout,
     max_width: u32,
     quality: u8,
     draw_grid: bool,
     crosshair: Option<(i32, i32)>,
-) -> Result<ScreenCapture, String> {
-    let (bytes, mime, img_w, img_h) =
-        encode_downscaled_jpeg_bytes(raw_path, layout.clone(), max_width, quality, draw_grid, crosshair)?;
+) -> Result<(ScreenCapture, Option<Vec<u8>>), String> {
+    let (bytes, thumb, mime, img_w, img_h) = encode_downscaled_jpeg_bytes_with_thumb(
+        raw_path,
+        layout.clone(),
+        max_width,
+        quality,
+        draw_grid,
+        crosshair,
+    )?;
     let b64 = base64_encode(&bytes);
     let kb = bytes.len() / 1024;
     info!(
@@ -1055,20 +1144,23 @@ fn encode_downscaled_jpeg(
         screen_w = layout.total_w,
         screen_h = layout.total_h,
         kb,
-        "captured desktop screen frame"
+        "captured desktop screen frame (pure Rust)"
     );
 
-    Ok(ScreenCapture {
-        data_url: format!("data:{mime};base64,{b64}"),
-        screen_width: layout.total_w,
-        screen_height: layout.total_h,
-        image_width: img_w,
-        image_height: img_h,
-        summary: format!(
-            "Captured desktop screenshot ({img_w}×{img_h}, {kb} KB; desktop {}×{}).",
-            layout.total_w, layout.total_h
-        ),
-    })
+    Ok((
+        ScreenCapture {
+            data_url: format!("data:{mime};base64,{b64}"),
+            screen_width: layout.total_w,
+            screen_height: layout.total_h,
+            image_width: img_w,
+            image_height: img_h,
+            summary: format!(
+                "Captured desktop screenshot ({img_w}×{img_h}, {kb} KB; desktop {}×{}).",
+                layout.total_w, layout.total_h
+            ),
+        },
+        thumb,
+    ))
 }
 
 pub fn base64_encode(bytes: &[u8]) -> String {
@@ -2562,13 +2654,14 @@ pub fn open_local_file_in_viewer(raw_path: &str) -> Result<String, String> {
 
     #[cfg(target_os = "linux")]
     {
-        std::process::Command::new("xdg-open")
+        let child = std::process::Command::new("xdg-open")
             .arg(&path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+        crate::os_util::reap_child_in_background(child);
         return Ok(format!("Opened {display_name} ({})", path.display()));
     }
 
@@ -2580,13 +2673,14 @@ pub fn open_local_file_in_viewer(raw_path: &str) -> Result<String, String> {
 
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        let child = std::process::Command::new("open")
             .arg(&path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+        crate::os_util::reap_child_in_background(child);
         return Ok(format!("Opened {display_name} ({})", path.display()));
     }
 }
@@ -3059,34 +3153,35 @@ mod tests {
     }
 
     #[test]
-    fn gridded_screenshot_overlay_draws_valid_jpeg_with_crosshair() {
+    fn gridded_screenshot_overlay_draws_valid_jpeg_with_crosshair_in_pure_rust() {
         let tmp = TempDir::new().unwrap();
         let src_png = tmp.path().join("sample.png");
-        // Create a tiny synthetic PNG via Python/Pillow if available; skip cleanly if python3/PIL absent.
-        let status = std::process::Command::new("python3")
-            .args([
-                "-c",
-                "import sys; from PIL import Image; Image.new('RGB', (800, 400), (20, 24, 30)).save(sys.argv[1])",
-                &src_png.to_string_lossy(),
-            ])
-            .status();
-        if !matches!(status, Ok(s) if s.success()) {
-            return;
-        }
+        RgbImage::from_pixel(1600, 800, Rgb([20, 24, 30]))
+            .save(&src_png)
+            .expect("pure-Rust synthetic PNG save");
         let layout = DisplayLayout {
             primary_x: 0,
             primary_y: 0,
-            primary_w: 800,
-            primary_h: 400,
-            total_w: 800,
-            total_h: 400,
+            primary_w: 1600,
+            primary_h: 800,
+            total_w: 1600,
+            total_h: 800,
             monitors: Vec::new(),
         };
-        let (bytes, mime, w, h) =
-            encode_downscaled_jpeg_bytes(&src_png, layout, 800, 78, true, Some((520, 480))).unwrap();
+        let (bytes, thumb, mime, w, h) = encode_downscaled_jpeg_bytes_with_thumb(
+            &src_png,
+            layout,
+            800,
+            78,
+            true,
+            Some((520, 480)),
+        )
+        .unwrap();
         assert_eq!(mime, "image/jpeg");
         assert_eq!((w, h), (800, 400));
         assert!(bytes.len() > 2000 && bytes.starts_with(&[0xFF, 0xD8]));
+        let thumb = thumb.expect("luma thumb must be produced in same pure-Rust pass");
+        assert_eq!(thumb.len(), 160 * 60);
     }
 
     #[test]

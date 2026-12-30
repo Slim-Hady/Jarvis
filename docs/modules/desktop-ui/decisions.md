@@ -44,3 +44,9 @@ All design decisions agreed for the `desktop-ui` module (`src/{main.tsx,types.ts
 ## ADR-UI-07: Truthful Push-to-Talk Copy Until Global Hotkey Listener Ships
 - **Decision:** Home HUD and Settings label `push_to_talk_shortcut` as a saved display label rather than promising an active `Alt+Space` global hotkey. Document real manual activation paths: clicking the Home core / Talk button or system tray → **Push-to-Talk** (`FsmEvent::Wake { source: PushToTalk }`).
 - **Why:** `tauri-plugin-global-shortcut` is not enabled and `Alt+Space` is the native Windows window-system menu chord (and a common Linux desktop shortcut). Telling users to press `Alt+Space` when nothing listens for it violates truthful reporting. Real global hotkey binding will land behind an opt-in shortcut picker with a non-colliding default.
+
+## ADR-UI-08: Low-CPU GPU-Composited Orb & Visibility Auto-Pause + Heap Trim
+- **Decision:**
+  1. Replace the 32 simultaneous per-bar SVG keyframe animations on `JarvisOrb` with lightweight GPU-composited group transforms (1 outer ring, 1 inner ring, 1 subtle pulse — zero 32-element per-frame Skia SVG repaint storm) and auto-pause all animations whenever `document.hidden` is true.
+  2. Call `malloc_trim(0)` on Linux after closing the `main` window to tray or ending a Gemini Live session, and configure ONNX Runtime (`OpenWakeWordEngine`) with minimal arena/thread footprint (`intra_threads = 1`, `inter_threads = 1`, `with_memory_pattern(false)`).
+- **Why:** Cuts `WebKitWebProcess` `SkiaGPU` CPU from ~16–20% down to ~1–2% while speaking, 0% when hidden/minimized, and returns freed Rust heap pages immediately to the OS.

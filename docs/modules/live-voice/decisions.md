@@ -20,6 +20,16 @@
 - **Decision:** Stream 24 kHz 16-bit LE mono PCM into a persistent cross-OS sink (`paplay` / WASAPI / `ffplay`) for BOTH Gemini Live sessions AND a new selectable `tts_engine: "gemini_tts"` (`POST /v1beta/interactions` streaming `gemini-3.8-flash-lite-tts`), letting users choose `Fola` (and all Gemini preset voices across Arabic/English/German/70+ languages) or offline Piper (`Ryan`) regardless of whether their active brain is Gemini, Groq, OpenCode, or Local Ollama.
 - **Why:** Users love `Fola`'s natural multilingual voice and want the exact same voice experience across every model provider while keeping offline Piper (`Ryan`) available with one click whenever offline.
 
-## ADR-LV-06: Ordered Verification Frame Flush (`350 ms`) Before `toolResponse`
-- **Decision:** In `live_voice.rs`, send any post-action verification `realtimeInput.video` JPEG frame and pause `350 ms` before sending the matching `toolResponse`.
-- **Why:** On `BidiGenerateContent`, `realtimeInput.video` and `toolResponse` are concurrent streams without guaranteed ordering; flushing the frame first ensures `gemini-live-1` actually inspects the post-click screen before speaking.
+## ADR-LV-06: Ordered Verification Frame Flush (`120 ms`) Before `toolResponse`
+- **Decision:** In `live_voice.rs`, send any post-action verification `realtimeInput.video` JPEG frame and pause `120 ms` (reduced from `350 ms` once pure-Rust encoding removed pipeline jitter) before sending the matching `toolResponse`.
+- **Why:** On `BidiGenerateContent`, `realtimeInput.video` and `toolResponse` are concurrent streams without guaranteed ordering; flushing the frame first ensures `gemini-live-1` actually inspects the post-click screen before speaking without adding sluggish delay.
+
+## ADR-LV-07: Strict Per-Turn Language Mirroring & Ultra-Low-Latency `thinkingLevel: "LOW"`
+- **Decision:**
+  1. Enforce a non-negotiable **strict per-turn language-mirroring rule** in `build_live_system_instruction` and `providers/mod.rs`: always reply in the exact language spoken in the user's **latest** utterance (English → English, Arabic → Arabic, German → German), explicitly forbidding carryover from older workspace history turns.
+  2. Switch `gemini-live-1` `thinkingLevel` from `"MEDIUM"` to `"LOW"` (preserving `NON_BLOCKING` async function declarations and post-click visual verification while slashing voice turn latency to near-instant Nova-class speed).
+- **Why:** Earlier Arabic turns in `workspaces/general/history.json` caused `gemini-live-1` to stay locked in Arabic even when the user switched back to English, and `"MEDIUM"` thinking added 1–2 seconds of avoidable silence on routine turns.
+
+## ADR-LV-08: Low-Power Adaptive Screen Eyes (Off by Default on Launch, 3s Frame-Diff Gating)
+- **Decision:** Never auto-start continuous screen capture on app launch (`live_screen_vision` always initializes `false` per session until explicitly toggled on in Home HUD), throttle ambient Screen Eyes to `3.0 s` (`960 px` JPEG quality `60`, no coordinate-grid overhead), and drop unchanged frames when 16×16 luma diff is `< 1.5%`.
+- **Why:** Continuous 1.2 s `cosmic-screenshot` + `python3` Pillow spawning drove `xdg-desktop-portal-cosmic` + `cosmic-comp` + Python to ~150% burst CPU and 83°C fan noise while burning ~15k video tokens/min on static screens. On-demand `capture_screen` still captures high-res gridded frames whenever Jarvis needs to see or click.

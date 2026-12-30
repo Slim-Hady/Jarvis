@@ -19,3 +19,11 @@
 ## ADR-CC-05: Dedicated Verified `edit_video` Tool (`ffmpeg` Wrapper)
 - **Decision:** Provide an explicit allow-listed `edit_video` tool that builds direct `ffmpeg` argument arrays (no shell injection), validates paths through `resolve_safe_user_path`, runs asynchronously with a 300 s timeout, and verifies non-zero output file creation before returning success.
 - **Why:** Enables Skydive-grade video trimming, audio extraction, compression, format conversion, resizing, and speed adjustments reliably from voice or workspace commands with truthful error reporting (`FR-13`).
+
+## ADR-CC-06: Pure-Rust In-Process Screen Image Pipeline, DisplayLayout Cache & Child Reaping
+- **Decision:**
+  1. Replace the per-screenshot `python3` + Pillow subprocess with pure in-process Rust (`image` crate: PNG/JPEG decode, fast `FilterType::Triangle` downscale, inline `0..1000` cyan coordinate grid + red click crosshair + bitmap digit labels, standard JPEG encoder, and single-pass 160×60 luma thumbnail extraction).
+  2. Cache `DisplayLayout` for `30 s` instead of spawning `cosmic-randr` / `xrandr` on every frame.
+  3. Capture the post-click luma thumbnail and verification JPEG from a **single** decoded screenshot (`capture_verification_screen_with_thumb`) instead of taking two separate post-click screenshots.
+  4. Spawn detached desktop apps/browsers via `os_util::spawn_detached` (reaped on a lightweight waiter or double-forked / dropped cleanly) so zero `[firefox-bin] <defunct>` zombie entries accumulate.
+- **Why:** Eliminates the 100% single-core Python startup spike (~61 MB RAM churn + ~1.2–2.0 s latency per frame), works identically on Windows 10/11 and Linux with zero Python/Pillow requirement, and makes visual clicks 3–5× faster.

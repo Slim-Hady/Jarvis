@@ -27,7 +27,7 @@ use tracing::{debug, info, warn};
 use crate::agent::{execute_live_tool_call, AgentHooks, TabSpamGuard};
 use crate::audio::capture::MicCaptureStream;
 use crate::audio::streaming_out::{f32_to_pcm16_le, StreamingPcmOutput};
-use crate::computer_control::capture_live_screen_jpeg;
+use crate::computer_control::{capture_live_screen_jpeg_with_thumb, compute_frame_diff_pct};
 use crate::config::AppConfig;
 use crate::desktop::DesktopContext;
 use crate::providers::keyring::get_provider_secret;
@@ -224,7 +224,7 @@ impl LiveVoiceManager {
                     voice: sess.status.voice.clone(),
                     screen_vision: enabled,
                     detail: if enabled {
-                        "Live voice + 1 FPS Screen Eyes active".to_string()
+                        "Live voice + Smart Screen Eyes active".to_string()
                     } else {
                         "Live voice active".to_string()
                     },
@@ -336,29 +336,41 @@ impl LiveVoiceManager {
 
         let _ = app.emit(LIVE_STATUS_EVENT, &status);
 
-        // Spawn opt-in 1 FPS screen-vision feeder task (0 work when screen_vision_flag == false!).
+        // Spawn opt-in low-power adaptive Screen Eyes feeder task (`ADR-LV-08`):
+        // - 0 CPU & 0 tokens when `screen_vision_flag == false` (default on launch).
+        // - When enabled, captures at most every 3.0s using pure-Rust fast JPEG encoding
+        //   and skips identical frames (< 1.5% pixel change) so static screens cost 0 video tokens.
         let screen_tx = cmd_tx.clone();
         let screen_stop = Arc::clone(&stop_flag);
         let screen_flag = Arc::clone(&screen_vision_flag);
         let screen_conn = Arc::clone(&connected_flag);
         tauri::async_runtime::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(1200));
+            let mut tick = tokio::time::interval(Duration::from_millis(3000));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_thumb: Option<Vec<u8>> = None;
             while !screen_stop.load(Ordering::SeqCst) {
                 tick.tick().await;
                 if screen_stop.load(Ordering::SeqCst) {
                     break;
                 }
                 if !screen_conn.load(Ordering::SeqCst) || !screen_flag.load(Ordering::SeqCst) {
+                    last_thumb = None;
                     continue;
                 }
-                match capture_live_screen_jpeg().await {
-                    Ok((bytes, _w, _h)) if !bytes.is_empty() => {
-                        let _ = screen_tx.try_send(OutboundCmd::VideoJpeg(bytes));
+                match capture_live_screen_jpeg_with_thumb().await {
+                    Ok((bytes, thumb, _w, _h)) if !bytes.is_empty() => {
+                        let changed = match (&last_thumb, &thumb) {
+                            (Some(prev), Some(curr)) => compute_frame_diff_pct(prev, curr) >= 1.5,
+                            _ => true,
+                        };
+                        if changed {
+                            last_thumb = thumb;
+                            let _ = screen_tx.try_send(OutboundCmd::VideoJpeg(bytes));
+                        }
                     }
                     Ok(_) => {}
                     Err(err) => {
-                        debug!(target: "jarvis::live", error = %err, "live 1 FPS screen capture skipped");
+                        debug!(target: "jarvis::live", error = %err, "live smart screen capture skipped");
                     }
                 }
             }
@@ -410,6 +422,7 @@ impl LiveVoiceManager {
                     detail: "Standby".to_string(),
                 },
             );
+            crate::os_util::trim_process_heap();
         }
     }
 }
@@ -442,7 +455,7 @@ pub fn build_live_setup_payload(
                     }
                 },
                 "thinkingConfig": {
-                    "thinkingLevel": "MEDIUM"
+                    "thinkingLevel": "LOW"
                 }
             },
             "inputAudioTranscription": {},
@@ -534,7 +547,7 @@ fn build_live_system_instruction(
          Recent conversation context:\n{}\n\
          Live Desktop Context:\n{}\n\
          CRITICAL RULES:\n\
-         1. SPEAK LIKE A SHARP HUMAN: Keep spoken answers warm, clear, simple, and natural (1-3 crisp sentences unless teaching a lesson or explaining a screen). You natively understand 70+ languages (English, German, Arabic, etc.) and real pronunciation—act as a true live language tutor when practicing German or English!\n\
+         1. STRICT PER-TURN LANGUAGE MIRRORING (NEVER STAY STUCK IN ANOTHER LANGUAGE): You natively understand 70+ languages (English, Arabic, German, etc.), and you MUST ALWAYS reply in the EXACT language {user} spoke in their LATEST utterance! If {user} speaks English, reply 100% in natural English. If {user} speaks Arabic, reply in Arabic. If {user} speaks German, reply in German. NEVER default to Arabic or stay stuck in an older language just because earlier conversation history contained Arabic or another language! Keep spoken answers warm, crisp, and fast (1-3 short sentences unless teaching a lesson or explaining a screen).\n\
          2. ACT WITH TOOLS, NEVER LIE: Whenever {user} asks to open an app, find/open a file (like a CV), browse, click on screen, run code/shell, edit a video (`edit_video`), or update workspace `plan.md`, CALL THE TOOL immediately. NEVER claim an action succeeded unless the tool response confirmed success.\n\
          3. THINK CAREFULLY, USE THE GRID, AND VERIFY EVERY ACTION:\n\
             - NEVER guess a username URL like `x.com/SlimHady`, `x.com/profile`, `x.com/notifications`, or `x.com/explore` when asked to open the user's own profile! Guessing opens a STRANGER's profile!\n\
@@ -803,7 +816,7 @@ async fn run_live_ws_session(
                     voice: cfg.live_voice_name.clone(),
                     screen_vision: screen_vision_flag.load(Ordering::SeqCst),
                     detail: if screen_vision_flag.load(Ordering::SeqCst) {
-                        "Live voice + 1 FPS Screen Eyes active".to_string()
+                        "Live voice + Smart Screen Eyes active".to_string()
                     } else {
                         "Live voice active".to_string()
                     },
@@ -825,14 +838,20 @@ async fn run_live_ws_session(
         }
     }
 
-    // 3. Greet the user naturally in the active Live voice so they immediately know Jarvis is live!
+    // 3. Greet the user naturally in English (or the workspace's explicit target language)
+    //    so earlier multilingual history never locks Jarvis into another language on wake (`ADR-LV-07`).
     let user_name = {
         let u = cfg.user_display_name.trim();
         if u.is_empty() { "Sir" } else { u }
     };
+    let greet_lang = match workspace.meta.language.trim().to_ascii_lowercase().as_str() {
+        "de" | "german" => "German or English",
+        "ar" | "arabic" => "Arabic",
+        _ => "English",
+    };
     let greet_msg = json!({
         "realtimeInput": {
-            "text": format!("Greet {user_name} naturally in 4 to 6 short words (like 'Hey {user_name}, I'm listening.') and wait for their request.")
+            "text": format!("Greet {user_name} naturally in {greet_lang} in 3 to 5 short words (like 'Hey {user_name}, ready.') and wait for their request.")
         }
     });
     let _ = ws_write
@@ -1184,14 +1203,14 @@ async fn run_live_ws_session(
                                     if let Ok(mut g) = summaries_ref.lock() {
                                         g.push(out.summary);
                                     }
-                                    // Push the verification screenshot frame and wait 350 ms BEFORE toolResponse
+                                    // Push the verification screenshot frame and pause 120 ms BEFORE toolResponse
                                     // so `gemini-live-1` ingests the new screen state cleanly before speaking (`ADR-LV-06`).
                                     let mut final_obs = out.observation;
                                     if let Some((caption, data_url)) = out.vision_frame {
                                         if let Some(b64) = data_url.split_once("base64,").map(|(_, b)| b) {
                                             if let Ok(jpeg_bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
                                                 let _ = tx_tool.send(OutboundCmd::VideoJpeg(jpeg_bytes)).await;
-                                                tokio::time::sleep(Duration::from_millis(350)).await;
+                                                tokio::time::sleep(Duration::from_millis(120)).await;
                                                 final_obs = format!("{final_obs}\n\n{caption}");
                                             }
                                         }
@@ -1343,7 +1362,15 @@ mod tests {
         assert_eq!(setup.pointer("/setup/model").and_then(Value::as_str), Some("models/gemini-live-1"));
         assert_eq!(
             setup.pointer("/setup/generationConfig/thinkingConfig/thinkingLevel").and_then(Value::as_str),
-            Some("MEDIUM")
+            Some("LOW")
+        );
+        let sys_text = setup
+            .pointer("/setup/systemInstruction/parts/0/text")
+            .and_then(Value::as_str)
+            .expect("system instruction text");
+        assert!(
+            sys_text.contains("STRICT PER-TURN LANGUAGE MIRRORING"),
+            "system instruction must strictly prevent cross-turn Arabic/foreign language lock-in"
         );
         assert_eq!(
             setup.pointer("/setup/generationConfig/speechConfig/voiceConfig/prebuiltVoiceConfig/voiceName").and_then(Value::as_str),

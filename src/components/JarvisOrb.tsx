@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import type { AssistantState } from "../types";
 import "./jarvis-orb.css";
 
@@ -12,15 +12,14 @@ interface JarvisOrbProps {
 const WAVE_BAR_COUNT = 32;
 const WAVE_BARS = Array.from({ length: WAVE_BAR_COUNT }, (_, idx) => {
   const angleDeg = (idx * 360) / WAVE_BAR_COUNT;
-  const delaySec = ((idx * 0.07) % 0.9).toFixed(2);
-  const scalePeak = (1.6 + ((idx * 7) % 5) * 0.32).toFixed(2);
-  return { idx, angleDeg, delaySec, scalePeak };
+  // Static varied heights preserve the Iron Man HUD silhouette without running 32 concurrent SVG keyframes (`ADR-UI-08`).
+  const height = 9 + ((idx * 7) % 5) * 2.5;
+  return { idx, angleDeg, height };
 });
 
 /**
  * Shared Iron Man J.A.R.V.I.S. holographic orbital core with radial voice
- * waveform bars and concentric sonar rings. Used on both the Home HUD and
- * the optional floating desktop orb overlay.
+ * waveform ring. Pauses all CSS animations whenever hidden/minimized (`ADR-UI-08`).
  */
 export function JarvisOrb({
   state,
@@ -28,13 +27,23 @@ export function JarvisOrb({
   onClick,
   title,
 }: JarvisOrbProps) {
-  const isSpeaking = state.kind === "speaking";
+  const [hidden, setHidden] = useState(
+    () => typeof document !== "undefined" && document.hidden
+  );
+
+  useEffect(() => {
+    const sync = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+
+  const isSpeaking = state.kind === "speaking" && !hidden;
   const isActive = state.kind !== "sleeping";
 
   return (
     <button
       type="button"
-      className={`hud-core-btn core-state-${state.kind}`}
+      className={`hud-core-btn core-state-${state.kind}${hidden ? " orb-paused" : ""}`}
       onClick={onClick}
       title={title}
     >
@@ -56,35 +65,15 @@ export function JarvisOrb({
         <circle cx="150" cy="150" r="136" fill="url(#coreGlow)" />
 
         {isSpeaking && (
-          <g className="hud-sonar-waves">
-            <circle
-              className="sonar-wave sonar-1"
-              cx="150"
-              cy="150"
-              r="66"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-            />
-            <circle
-              className="sonar-wave sonar-2"
-              cx="150"
-              cy="150"
-              r="66"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.4"
-            />
-            <circle
-              className="sonar-wave sonar-3"
-              cx="150"
-              cy="150"
-              r="66"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.2"
-            />
-          </g>
+          <circle
+            className="sonar-wave"
+            cx="150"
+            cy="150"
+            r="66"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
         )}
 
         <circle
@@ -109,17 +98,11 @@ export function JarvisOrb({
               <rect
                 className="wave-bar"
                 x="148.5"
-                y="40"
+                y={51 - bar.height}
                 width="3"
-                height="11"
+                height={bar.height}
                 rx="1.5"
                 fill="currentColor"
-                style={
-                  {
-                    animationDelay: `${bar.delaySec}s`,
-                    ["--peak" as string]: bar.scalePeak,
-                  } as CSSProperties
-                }
               />
             </g>
           ))}
