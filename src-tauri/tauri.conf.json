@@ -23,14 +23,80 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420"
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis",
+      "msi",
+      "deb",
+      "appimage"
+    ],
+    "createUpdaterArtifacts": true,
+    "category": "Utility",
+    "shortDescription": "Open-source, voice-first personal desktop assistant",
+    "longDescription": "Jarvis is an open-source, voice-first personal desktop agent with local wake-word and speech recognition, offline Piper voices, and your choice of OpenCode, Groq, or local AI models for verified desktop and browser actions.",
+    "homepage": "https://github.com/Slim-Hady/Jarvis",
+    "publisher": "Slim-Hady and Jarvis contributors",
+    "copyright": "Copyright (c) 2026 Slim-Hady and Jarvis contributors",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
     "icon": [
-      "icons/icon.png"
-    ]
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../extensions/browser-bridge": "browser-bridge/firefox",
+      "../extensions/browser-bridge-chromium": "browser-bridge/chromium"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "both",
+        "installerIcon": "icons/icon.ico",
+        "startMenuFolder": "Jarvis",
+        "displayLanguageSelector": false
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libsecret-tools",
+          "pulseaudio-utils"
+        ],
+        "recommends": [
+          "playerctl",
+          "pipewire-bin",
+          "librsvg2-common"
+        ],
+        "files": {
+          "/usr/share/metainfo/com.jarvis.desktop.metainfo.xml": "linux/com.jarvis.desktop.metainfo.xml"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/metainfo/com.jarvis.desktop.metainfo.xml": "linux/com.jarvis.desktop.metainfo.xml"
+        }
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJERTcyODgwNjQ2MTcwRjEKUldUeGNHRmtnQ2pudlc1Qzd6N3M2cEI5YXA3S1g5UFNrd2RQSXBGVlZvbTRlRlBmMjM4M3BBd1AK",
+      "endpoints": [
+        "https://github.com/Slim-Hady/Jarvis/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

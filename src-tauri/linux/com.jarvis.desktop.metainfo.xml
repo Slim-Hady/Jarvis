@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.jarvis.desktop</id>
+  <launchable type="desktop-id">Jarvis.desktop</launchable>
+  <name>Jarvis</name>
+  <summary>Open-source, voice-first personal desktop assistant</summary>
+  <developer id="io.github.slimhady">
+    <name>Slim-Hady and Jarvis contributors</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Jarvis is an open-source, voice-first desktop assistant. Opt in to local
+      wake-word detection, speak naturally while Jarvis is awake, and control
+      applications, browser tabs, media, and volume with verified desktop actions.
+    </p>
+    <p>
+      Choose your AI provider per profile — a locally installed OpenCode CLI,
+      Groq API, or a local OpenAI-compatible server such as Ollama or llama.cpp.
+      API keys are stored only in your OS Secure Keyring, never in config files.
+    </p>
+  </description>
+  <categories>
+    <category>Utility</category>
+    <category>Accessibility</category>
+  </categories>
+  <url type="homepage">https://github.com/Slim-Hady/Jarvis</url>
+  <url type="bugtracker">https://github.com/Slim-Hady/Jarvis/issues</url>
+  <releases>
+    <release version="0.1.0" date="2026-12-30">
+      <description>
+        <p>First packaged release for Windows 10/11 (NSIS and MSI) and Linux (deb and AppImage).</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1" />
+</component>

@@ -312,3 +312,18 @@ pub fn quit_app(app: AppHandle) {
     info!(target: "jarvis::ipc", "command: quit_app");
     shutdown_app(&app);
 }
+
+#[tauri::command]
+pub async fn check_for_update(
+    app: AppHandle,
+    manual: bool,
+) -> crate::updater::UpdateStatusPayload {
+    info!(target: "jarvis::ipc", manual, "command: check_for_update");
+    crate::updater::check(&app, manual).await
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    info!(target: "jarvis::ipc", "command: install_update");
+    crate::updater::install_and_restart(app).await
+}

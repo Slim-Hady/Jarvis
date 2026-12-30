@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type {
   AppConfig,
   AppSnapshot,
@@ -194,8 +196,10 @@ export function SettingsView({
 
             <div className="setting-row">
               <div className="setting-info">
-                <label htmlFor="ptt-shortcut">Push-to-talk shortcut</label>
-                <span>Works even when wake-word listening is off.</span>
+                <label htmlFor="ptt-shortcut">Push-to-talk shortcut label</label>
+                <span>
+                  Display label only — no global key is bound yet. Trigger manually via the Home core button or system tray → Push-to-Talk (works even when wake-word listening is off).
+                </span>
               </div>
               <input
                 id="ptt-shortcut"
@@ -484,9 +488,13 @@ export function SettingsView({
                       ? `Connected (${snapshot.browser_bridge.browser ?? "Browser"})`
                       : "Not connected"}
                   </strong>{" "}
-                  · Lets Jarvis see open tabs and click inside your active page (e.g. &ldquo;open my profile&rdquo; in the same tab). In Firefox, open{" "}
-                  <code>about:debugging#/runtime/this-firefox</code> → Load Temporary Add-on → select{" "}
-                  <code>manifest.json</code>.
+                   · Lets Jarvis see open tabs and click inside your active page. Click{" "}
+                   <strong>Extension Folder</strong> to open the folder containing{" "}
+                   <code>firefox</code> and <code>chromium</code>. In Firefox, open{" "}
+                   <code>about:debugging#/runtime/this-firefox</code> → Load Temporary Add-on → pick{" "}
+                   <code>firefox/manifest.json</code>. In Chrome, Edge, or Brave, open{" "}
+                   <code>chrome://extensions</code> → enable Developer mode → Load unpacked → pick{" "}
+                   <code>chromium</code>.
                 </span>
               </div>
               <div className="row-actions">
@@ -640,7 +648,122 @@ export function SettingsView({
               </button>
             </div>
           </div>
+
+          <div className="section-title">Updates</div>
+          <UpdatesSection />
         </section>
+      )}
+    </div>
+  );
+}
+
+interface UpdateStatusPayload {
+  available: boolean;
+  version: string | null;
+  current_version: string;
+  notes: string | null;
+  message: string;
+}
+
+function UpdatesSection() {
+  const [status, setStatus] = useState<UpdateStatusPayload | null>(null);
+  const [busy, setBusy] = useState<"check" | "install" | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unlistenAvailable = listen<UpdateStatusPayload>(
+      "update:available",
+      (event) => {
+        setStatus(event.payload);
+      }
+    );
+    const unlistenProgress = listen<{ percent: number }>(
+      "update:progress",
+      (event) => {
+        setProgress(event.payload.percent);
+      }
+    );
+    return () => {
+      void unlistenAvailable.then((fn) => fn());
+      void unlistenProgress.then((fn) => fn());
+    };
+  }, []);
+
+  const handleCheck = async () => {
+    setBusy("check");
+    setError(null);
+    try {
+      const result = await invoke<UpdateStatusPayload>("check_for_update", {
+        manual: true,
+      });
+      setStatus(result);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleInstall = async () => {
+    setBusy("install");
+    setError(null);
+    setProgress(0);
+    try {
+      await invoke("install_update");
+    } catch (err) {
+      setError(String(err));
+      setBusy(null);
+      setProgress(null);
+    }
+  };
+
+  return (
+    <div className="settings-list">
+      <div className="setting-row">
+        <div className="setting-info">
+          <strong>
+            {status?.available ? `Update available: ${status.version}` : "Signed updates"}
+          </strong>
+          <span>
+            {status?.message ||
+              `Current version ${status?.current_version ?? "0.1.0"}. Signed updates check GitHub Releases in the background.`}
+          </span>
+          {error && <span className="status-warn">{error}</span>}
+        </div>
+        <div className="row-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={busy !== null}
+            onClick={handleCheck}
+          >
+            {busy === "check" ? "Checking..." : "Check for updates"}
+          </button>
+          {status?.available && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy !== null}
+              onClick={handleInstall}
+            >
+              {busy === "install"
+                ? `Installing${progress !== null ? ` ${progress}%` : "..."}`
+                : `Download & Install`}
+            </button>
+          )}
+        </div>
+      </div>
+      {busy === "install" && progress !== null && (
+        <div className="progress-row">
+          <div className="progress-head">
+            <span>Downloading and verifying signed update...</span>
+            <span>{progress}%</span>
+          </div>
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${progress}%` }} />
+          </div>
+        </div>
       )}
     </div>
   );

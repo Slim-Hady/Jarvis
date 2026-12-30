@@ -17,6 +17,7 @@ pub mod os_util;
 pub mod providers;
 pub mod shortcuts;
 pub mod state;
+pub mod updater;
 pub mod window;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -1122,6 +1123,7 @@ pub fn run() {
     );
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(runtime)
         .setup(|app| {
             let handle = app.handle();
@@ -1140,6 +1142,7 @@ pub fn run() {
                 .browser_bridge()
                 .sync_bundled_extensions(resource_dir.as_deref());
             runtime.browser_bridge().start();
+            updater::spawn_startup_check(handle.clone());
 
             // Honor persisted opt-in wake_word_enabled only if models/runtime are genuinely ready.
             if cfg.wake_word_enabled {
@@ -1181,6 +1184,8 @@ pub fn run() {
             commands::open_browser_extension_folder,
             commands::open_main_window,
             commands::quit_app,
+            commands::check_for_update,
+            commands::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jarvis")

@@ -40,3 +40,7 @@ All design decisions agreed for the `desktop-ui` module (`src/{main.tsx,types.ts
 ## ADR-UI-06: Zero-WebView Background Tray Mode
 - **Decision:** When `run_in_background = true` and the user closes the `main` Control Workspace window, destroy the `main` WebView instead of merely hiding it, intercepting `RunEvent::ExitRequested` (`prevent_exit()`) unless an explicit Quit/Turn Off was requested, and lazily recreating `main` when clicked from the system tray.
 - **Why:** A hidden Tauri WebKitGTK window keeps ~310 MB of `WebKitWebProcess` + `WebKitNetworkProcess` RAM resident permanently. Destroying it on close-to-tray cuts idle background footprint by >300 MB while preserving instant wake-word and tray availability.
+
+## ADR-UI-07: Truthful Push-to-Talk Copy Until Global Hotkey Listener Ships
+- **Decision:** Home HUD and Settings label `push_to_talk_shortcut` as a saved display label rather than promising an active `Alt+Space` global hotkey. Document real manual activation paths: clicking the Home core / Talk button or system tray → **Push-to-Talk** (`FsmEvent::Wake { source: PushToTalk }`).
+- **Why:** `tauri-plugin-global-shortcut` is not enabled and `Alt+Space` is the native Windows window-system menu chord (and a common Linux desktop shortcut). Telling users to press `Alt+Space` when nothing listens for it violates truthful reporting. Real global hotkey binding will land behind an opt-in shortcut picker with a non-colliding default.

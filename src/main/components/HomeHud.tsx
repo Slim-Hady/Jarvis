@@ -27,7 +27,7 @@ function getHudCopy(
   state: AssistantState,
   wakeWordEnabled: boolean,
   wakePhrase: string,
-  shortcut: string
+  _shortcut: string
 ): { headline: string; subtitle: string } {
   switch (state.kind) {
     case "sleeping":
@@ -35,7 +35,7 @@ function getHudCopy(
         headline: "STANDBY",
         subtitle: wakeWordEnabled
           ? `Say "${wakePhrase}" or click the core to wake`
-          : `Click the core or press ${shortcut} to talk`,
+          : "Click the core to talk, or use Tray → Push-to-Talk",
       };
     case "listening":
       return { headline: "LISTENING", subtitle: state.greeting };
@@ -114,7 +114,7 @@ export function HomeHud({
       {showControls && (
         <div className="home-controls">
           <button type="button" className="btn btn-primary" onClick={onTalk}>
-            Talk · {pushToTalkShortcut}
+            Talk
           </button>
 
           {isActive && (

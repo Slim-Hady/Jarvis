@@ -1,0 +1,105 @@
+# Builds Windows 10/11 (NSIS .exe + MSI) and Linux (.deb + AppImage) installers on
+# GitHub's clean machines and attaches them to a DRAFT GitHub release.
+# Push a tag like v0.1.0 to run it, then review and publish from the Releases page.
+# Run manually with an existing tag to redo file naming and release notes on that release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rename files and update release notes for (no rebuild)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: "--bundles nsis,msi"
+          - platform: ubuntu-22.04
+            args: "--bundles deb,appimage"
+    runs-on: ${{ matrix.platform }}
+    env:
+      # Avoid FUSE mount requirements when AppImage tooling runs on hosted runners.
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config build-essential
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Verify tag matches package version
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CFG_VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json', 'utf8')).version)")
+          echo "tag=$TAG_VERSION config=$CFG_VERSION"
+          if [ "$TAG_VERSION" != "$CFG_VERSION" ]; then
+            echo "::error::Tag $TAG_VERSION does not match src-tauri/tauri.conf.json version $CFG_VERSION"
+            exit 1
+          fi
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs updater artifacts; installed copies refuse an unsigned update.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Jarvis ${{ github.ref_name }}
+          releaseBody: |
+            Voice-first desktop agent for Windows 10/11 and Linux.
+
+            ### What's new
+            - First packaged release with native WASAPI microphone capture and speech playback on Windows 10/11
+            - Offline Piper TTS and local Whisper base.en int8 speech-to-text, plus optional Groq Whisper STT
+            - Provider profiles: OpenCode CLI, Groq API, local OpenAI-compatible servers (Ollama / llama.cpp), and custom endpoints, with API keys in the OS Secure Keyring only
+            - Fast local desktop intents, verified multi-step actions, optional Browser Bridge extension (Firefox and Chromium MV3), and optional floating HUD orb
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}
+
+  # Rename assets to clear system names, point latest.json URLs at the new names,
+  # and write the "Which file do I need?" table into the draft release notes.
+  name-files:
+    needs: [build]
+    if: always() && (needs.build.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y jq
+      - run: bash scripts/release-names.sh "${{ github.repository }}" "$TAG"
