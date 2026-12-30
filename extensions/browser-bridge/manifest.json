@@ -1,0 +1,27 @@
+{
+  "manifest_version": 2,
+  "name": "Jarvis Browser Bridge",
+  "version": "0.1.0",
+  "description": "Connects your open browser tabs to your local Jarvis desktop assistant over loopback (127.0.0.1:47892). Never reads or stores passwords.",
+  "permissions": [
+    "tabs",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "jarvis-bridge@jarvis.local",
+      "strict_min_version": "109.0"
+    }
+  }
+}
