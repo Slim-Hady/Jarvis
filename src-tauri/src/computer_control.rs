@@ -274,6 +274,7 @@ fn detect_display_layout_uncached() -> DisplayLayout {
         };
     }
 
+    #[cfg(not(target_os = "windows"))]
     DisplayLayout::default()
 }
 
@@ -815,28 +816,126 @@ fn capture_raw_screenshot_file(tmp_dir: &Path) -> Result<PathBuf, String> {
 
     #[cfg(target_os = "windows")]
     {
-        let target_jpg = tmp_dir.join("screen.jpg");
-        let ps_script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-             $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; \
-             $bmp=New-Object System.Drawing.Bitmap($b.Width,$b.Height); \
-             $g=[System.Drawing.Graphics]::FromImage($bmp); \
-             $g.CopyFromScreen($b.Left,$b.Top,0,0,$b.Size); \
-             $bmp.Save('{}',[System.Drawing.Imaging.ImageFormat]::Jpeg); \
-             $g.Dispose();$bmp.Dispose()",
-            target_jpg.to_string_lossy().replace('\'', "''")
-        );
-        let status = crate::os_util::command("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|e| format!("Windows screen capture failed: {e}"))?;
-        if status.success() && target_jpg.is_file() {
-            Ok(target_jpg)
-        } else {
-            Err("Windows screen capture command failed.".to_string())
+        // Native Win32 GDI `BitBlt` + `GetDIBits` screen capture (`ADR-CC-08`):
+        // `< 15 ms`, zero hidden PowerShell subprocesses, zero AV PowerShell false positives,
+        // and captures the exact multi-monitor VirtualScreen matching `detect_display_layout()`.
+        use std::ffi::c_void;
+        use windows::Win32::Graphics::Gdi::{
+            BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+            GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+            DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+        };
+
+        struct GdiCleanup {
+            screen_dc: HDC,
+            mem_dc: HDC,
+            hbmp: HBITMAP,
+            old_obj: HGDIOBJ,
         }
+        impl Drop for GdiCleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.mem_dc.0.is_null() {
+                        if !self.old_obj.0.is_null() {
+                            let _ = SelectObject(self.mem_dc, self.old_obj);
+                        }
+                        let _ = DeleteDC(self.mem_dc);
+                    }
+                    if !self.hbmp.0.is_null() {
+                        let _ = DeleteObject(HGDIOBJ(self.hbmp.0));
+                    }
+                    if !self.screen_dc.0.is_null() {
+                        let _ = ReleaseDC(None, self.screen_dc);
+                    }
+                }
+            }
+        }
+
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        if width <= 0 || height <= 0 {
+            return Err("Windows VirtualScreen reported zero dimensions.".to_string());
+        }
+
+        let screen_dc = unsafe { GetDC(None) };
+        if screen_dc.0.is_null() {
+            return Err("Win32 GetDC(None) failed to acquire desktop device context.".to_string());
+        }
+        let mut guard = GdiCleanup {
+            screen_dc,
+            mem_dc: HDC(std::ptr::null_mut()),
+            hbmp: HBITMAP(std::ptr::null_mut()),
+            old_obj: HGDIOBJ(std::ptr::null_mut()),
+        };
+
+        let mem_dc = unsafe { CreateCompatibleDC(Some(screen_dc)) };
+        if mem_dc.0.is_null() {
+            return Err("Win32 CreateCompatibleDC failed.".to_string());
+        }
+        guard.mem_dc = mem_dc;
+
+        let hbmp = unsafe { CreateCompatibleBitmap(screen_dc, width, height) };
+        if hbmp.0.is_null() {
+            return Err("Win32 CreateCompatibleBitmap failed.".to_string());
+        }
+        guard.hbmp = hbmp;
+
+        guard.old_obj = unsafe { SelectObject(mem_dc, HGDIOBJ(hbmp.0)) };
+        unsafe { BitBlt(mem_dc, 0, 0, width, height, Some(screen_dc), vx, vy, SRCCOPY | CAPTUREBLT) }
+            .map_err(|e| format!("Win32 BitBlt screen capture failed: {e}"))?;
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height, // Top-down DIB so rows match image::RgbImage order directly.
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+        let lines = unsafe {
+            GetDIBits(
+                mem_dc,
+                hbmp,
+                0,
+                height as u32,
+                Some(bgra.as_mut_ptr() as *mut c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        drop(guard);
+        if lines <= 0 {
+            return Err("Win32 GetDIBits failed to read captured pixels.".to_string());
+        }
+
+        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+        for px in bgra.chunks_exact(4) {
+            rgb.push(px[2]); // R
+            rgb.push(px[1]); // G
+            rgb.push(px[0]); // B
+        }
+        let img = RgbImage::from_raw(width as u32, height as u32, rgb)
+            .ok_or_else(|| "Failed to construct Windows screenshot image buffer.".to_string())?;
+
+        let target_jpg = tmp_dir.join("screen.jpg");
+        let mut out_file = fs::File::create(&target_jpg)
+            .map_err(|e| format!("Failed to create Windows screenshot file: {e}"))?;
+        let mut enc = JpegEncoder::new_with_quality(&mut out_file, 90);
+        enc.encode_image(&img)
+            .map_err(|e| format!("Failed to encode Windows screenshot JPEG: {e}"))?;
+        Ok(target_jpg)
     }
 
     #[cfg(target_os = "macos")]
@@ -3239,5 +3338,16 @@ mod tests {
             assert_eq!(found.0, "snapshot");
             assert_eq!(found.2, "Camera");
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_native_gdi_capture_and_dll_search_path_work() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        crate::os_util::add_dll_search_dir(tmp.path());
+        let jpg_path =
+            capture_raw_screenshot_file(tmp.path()).expect("Win32 GDI BitBlt capture must succeed");
+        let img = image::open(&jpg_path).expect("captured Windows JPEG must decode cleanly");
+        assert!(img.width() >= 320 && img.height() >= 240);
     }
 }

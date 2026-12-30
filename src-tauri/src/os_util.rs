@@ -365,14 +365,24 @@ pub fn trim_process_heap() {
     }
 }
 
-/// Registers a DLL search directory on Windows so sibling DLL dependencies resolve.
-/// No-op on other platforms. The registration stays alive for the process lifetime.
+/// Registers a DLL search directory on Windows so sibling DLL dependencies resolve
+/// (`ADR-VP-16`). Enables `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)`
+/// once first so standard `LoadLibraryW` calls (`ort` / `libloading`) honor
+/// `AddDllDirectory` directories (no-op on non-Windows platforms).
 pub fn add_dll_search_dir(dir: &std::path::Path) {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::ffi::OsStrExt;
+        use std::sync::OnceLock;
         use windows::core::PCWSTR;
-        use windows::Win32::System::LibraryLoader::AddDllDirectory;
+        use windows::Win32::System::LibraryLoader::{
+            AddDllDirectory, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        };
+
+        static INIT_DLL_DIRS: OnceLock<()> = OnceLock::new();
+        INIT_DLL_DIRS.get_or_init(|| unsafe {
+            let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        });
 
         let wide: Vec<u16> = dir
             .as_os_str()
@@ -385,6 +395,40 @@ pub fn add_dll_search_dir(dir: &std::path::Path) {
     }
     #[cfg(not(target_os = "windows"))]
     let _ = dir;
+}
+
+/// Shows a native Windows error dialog on fatal startup errors so `windows_subsystem = "windows"`
+/// releases never exit silently without telling the user why (`D-09`). No-op outside Windows.
+pub fn show_windows_error_dialog(title: &str, message: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+        // Never block headless CI runners with a modal GUI popup.
+        if std::env::var_os("CI").is_some() || std::env::var_os("JARVIS_NO_DIALOGS").is_some() {
+            return;
+        }
+        let to_wide = |s: &str| -> Vec<u16> {
+            std::ffi::OsStr::new(s)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let caption_w = to_wide(title);
+        let body_w = to_wide(message);
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                PCWSTR(body_w.as_ptr()),
+                PCWSTR(caption_w.as_ptr()),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (title, message);
 }
 
 /// Resolves an executable or `.cmd` / `.bat` shim on Windows `PATH` via `where.exe`.

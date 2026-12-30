@@ -253,7 +253,7 @@ where
                 message: "Installing ONNX Runtime library...".to_string(),
             });
 
-            extract_archive(&archive_path, &stage_dir)?;
+            extract_archive_async(&archive_path, &stage_dir).await?;
             let _ = fs::remove_file(&archive_path).await;
 
             // Keep ONLY `libonnxruntime.so*` and discard headers/docs/cmake (~40 MB disk saved).
@@ -394,7 +394,7 @@ where
                 percent: 96,
                 message: "Extracting Piper TTS runtime...".to_string(),
             });
-            extract_archive(&archive_path, &paths.voices_dir)?;
+            extract_archive_async(&archive_path, &paths.voices_dir).await?;
             let _ = fs::remove_file(&archive_path).await;
             if !piper_bin.is_file() {
                 return Err(format!(
@@ -427,7 +427,7 @@ where
                 percent: 96,
                 message: "Extracting Piper TTS runtime...".to_string(),
             });
-            extract_archive(&archive_path, &paths.voices_dir)?;
+            extract_archive_async(&archive_path, &paths.voices_dir).await?;
             let _ = fs::remove_file(&archive_path).await;
             if !piper_bin.is_file() {
                 return Err(format!(
@@ -479,7 +479,7 @@ where
             percent: 98,
             message: "Extracting Sherpa-ONNX runtime...".to_string(),
         });
-        extract_archive(&archive_path, &runtime_dir)?;
+        extract_archive_async(&archive_path, &runtime_dir).await?;
         let _ = fs::remove_file(&archive_path).await;
         if find_sherpa_c_api_lib(&paths.kws_dir).is_none() {
             return Err(
@@ -515,7 +515,7 @@ where
             percent: 98,
             message: "Extracting Windows runtime DLLs...".to_string(),
         });
-        extract_archive(&archive_path, &runtime_dir)?;
+        extract_archive_async(&archive_path, &runtime_dir).await?;
         let _ = fs::remove_file(&archive_path).await;
         if find_sherpa_c_api_lib(&paths.kws_dir).is_none() {
             return Err(
@@ -559,7 +559,7 @@ where
         percent: 96,
         message: "Extracting custom wake-phrase model...".to_string(),
     });
-    extract_archive(&archive_path, &paths.kws_dir)?;
+    extract_archive_async(&archive_path, &paths.kws_dir).await?;
     let _ = fs::remove_file(&archive_path).await;
     Ok(())
 }
@@ -600,7 +600,7 @@ where
         message: "Extracting Whisper tiny.en int8 model...".to_string(),
     });
 
-    extract_archive(&archive_path, &stt_dir)?;
+    extract_archive_async(&archive_path, &stt_dir).await?;
     let _ = fs::remove_file(&archive_path).await;
     // Remove fp32 weights so only the ~40 MB int8 models remain on disk.
     let extracted = stt_dir.join("sherpa-onnx-whisper-tiny.en");
@@ -672,14 +672,130 @@ where
         .map_err(|e| format!("Failed to flush {}: {e}", part_path.display()))?;
     drop(file);
 
-    fs::rename(&part_path, dest)
-        .await
-        .map_err(|e| format!("Failed to finalize {}: {e}", dest.display()))?;
+    // Retry briefly on Windows where real-time antivirus scans can briefly lock freshly written `.part` files.
+    let mut last_err = None;
+    for attempt in 0..4u64 {
+        match fs::rename(&part_path, dest).await {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                tokio::time::sleep(std::time::Duration::from_millis(120 * (attempt + 1))).await;
+            }
+        }
+    }
+    if let Some(e) = last_err {
+        return Err(format!("Failed to finalize {}: {e}", dest.display()));
+    }
 
     Ok(())
 }
 
-fn extract_archive(archive: &Path, target_dir: &Path) -> Result<(), String> {
+async fn extract_archive_async(archive: &Path, target_dir: &Path) -> Result<(), String> {
+    let archive_owned = archive.to_path_buf();
+    let target_owned = target_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || extract_archive(&archive_owned, &target_owned))
+        .await
+        .map_err(|e| format!("Archive extraction worker failed: {e}"))?
+}
+
+/// Validates and normalizes an archive-relative path, strictly blocking path traversal (`..`, root, drive prefix).
+fn sanitize_archive_rel_path(rel: &Path) -> Option<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+
+    let mut clean = PathBuf::new();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn unpack_tar_stream<R: std::io::Read>(reader: R, target_dir: &Path) -> Result<(), String> {
+    let mut archive = tar::Archive::new(reader);
+    let entries = archive
+        .entries()
+        .map_err(|e| format!("Failed to read tar archive entries: {e}"))?;
+
+    for entry_res in entries {
+        let mut entry = entry_res.map_err(|e| format!("Corrupt tar archive entry: {e}"))?;
+        let entry_type = entry.header().entry_type();
+
+        // Skip symlinks/hardlinks on Windows so non-admin users never hit ERROR_PRIVILEGE_NOT_HELD (1314),
+        // and reject special device/FIFO entries everywhere.
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            #[cfg(target_os = "windows")]
+            continue;
+            #[cfg(not(target_os = "windows"))]
+            {
+                let rel = entry
+                    .path()
+                    .map_err(|e| format!("Invalid tar symlink path: {e}"))?
+                    .into_owned();
+                let Some(safe_rel) = sanitize_archive_rel_path(&rel) else {
+                    continue;
+                };
+                let dest = target_dir.join(&safe_rel);
+                if let Some(parent) = dest.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = entry.unpack(&dest);
+                continue;
+            }
+        }
+        if !entry_type.is_file() && !entry_type.is_dir() {
+            continue;
+        }
+
+        let rel = entry
+            .path()
+            .map_err(|e| format!("Invalid tar entry path: {e}"))?
+            .into_owned();
+        let Some(safe_rel) = sanitize_archive_rel_path(&rel) else {
+            warn!(target: "jarvis::downloader", path = %rel.display(), "skipping unsafe tar entry path");
+            continue;
+        };
+
+        let dest = target_dir.join(&safe_rel);
+        if entry_type.is_dir() {
+            std::fs::create_dir_all(&dest)
+                .map_err(|e| format!("Failed to create directory {}: {e}", dest.display()))?;
+            continue;
+        }
+
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent directory {}: {e}", parent.display()))?;
+        }
+        let mut out_file = std::fs::File::create(&dest)
+            .map_err(|e| format!("Failed to create extracted file {}: {e}", dest.display()))?;
+        std::io::copy(&mut entry, &mut out_file)
+            .map_err(|e| format!("Failed writing extracted file {}: {e}", dest.display()))?;
+
+        #[cfg(unix)]
+        if let Ok(mode) = entry.header().mode() {
+            use std::os::unix::fs::PermissionsExt;
+            if mode & 0o111 != 0 {
+                let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode & 0o777));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Pure-Rust in-process archive extractor supporting `.zip`, `.tar.bz2`/`.tbz2`, and
+/// `.tar.gz`/`.tgz` identically on Windows 10/11, Linux, and macOS with zero external
+/// `tar.exe`, `bzip2`, or PowerShell subprocesses (`ADR-VP-16`).
+pub fn extract_archive(archive: &Path, target_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(target_dir)
         .map_err(|e| format!("Failed to prepare extraction directory: {e}"))?;
 
@@ -688,55 +804,139 @@ fn extract_archive(archive: &Path, target_dir: &Path) -> Result<(), String> {
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let is_zip = name.ends_with(".zip");
-    let flags = if is_zip {
-        "-xf"
-    } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") {
-        "-xjf"
-    } else {
-        "-xzf"
-    };
 
-    // On Windows always prefer %SystemRoot%\System32\tar.exe (bsdtar/libarchive), which
-    // handles both .zip and .tar.bz2, rather than Git's GNU tar earlier in PATH.
-    let tar_bin = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .map(|r| r.join("System32").join("tar.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| std::path::PathBuf::from("tar"));
+    let file = std::fs::File::open(archive)
+        .map_err(|e| format!("Failed to open archive {}: {e}", archive.display()))?;
 
-    let output = crate::os_util::command(&tar_bin)
-        .arg(flags)
-        .arg(archive)
-        .arg("-C")
-        .arg(target_dir)
-        .output()
-        .map_err(|e| format!("Failed to run tar to extract archive: {e}"))?;
+    if name.ends_with(".zip") {
+        let mut zip = zip::ZipArchive::new(file)
+            .map_err(|e| format!("Failed to open zip archive {}: {e}", archive.display()))?;
+        for idx in 0..zip.len() {
+            let mut entry = zip
+                .by_index(idx)
+                .map_err(|e| format!("Failed to read zip entry #{idx}: {e}"))?;
+            let Some(safe_rel) = entry.enclosed_name() else {
+                warn!(target: "jarvis::downloader", entry = %entry.name(), "skipping unsafe zip path");
+                continue;
+            };
+            let dest = target_dir.join(&safe_rel);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&dest)
+                    .map_err(|e| format!("Failed to create directory {}: {e}", dest.display()))?;
+                continue;
+            }
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create parent directory {}: {e}", parent.display()))?;
+            }
+            let mut out = std::fs::File::create(&dest)
+                .map_err(|e| format!("Failed to create extracted file {}: {e}", dest.display()))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("Failed writing extracted file {}: {e}", dest.display()))?;
 
-    if output.status.success() {
+            #[cfg(unix)]
+            if let Some(mode) = entry.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                if mode & 0o111 != 0 {
+                    let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode & 0o777));
+                }
+            }
+        }
         return Ok(());
     }
 
-    // Windows fallback for .zip via PowerShell Expand-Archive if tar failed.
-    #[cfg(target_os = "windows")]
-    if is_zip {
-        let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-            esc(archive),
-            esc(target_dir)
-        );
-        let ps = crate::os_util::command("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output();
-        if let Ok(out) = ps {
-            if out.status.success() {
-                return Ok(());
-            }
-        }
+    let buffered = std::io::BufReader::new(file);
+    if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") {
+        let decoder = bzip2::read::MultiBzDecoder::new(buffered);
+        unpack_tar_stream(decoder, target_dir)
+    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        let decoder = flate2::read::GzDecoder::new(buffered);
+        unpack_tar_stream(decoder, target_dir)
+    } else {
+        Err(format!("Unsupported archive format: {}", archive.display()))
     }
+}
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    warn!(target: "jarvis::downloader", error = %stderr, "archive extraction failed");
-    Err(format!("Failed to extract archive: {}", stderr.trim()))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn pure_rust_extract_archive_handles_tar_bz2_tar_gz_and_zip_on_all_os() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // 1. Create and extract a real `.tar.bz2` archive (the exact format that failed Windows tar.exe!)
+        let bz2_path = tmp.path().join("sample.tar.bz2");
+        {
+            let f = std::fs::File::create(&bz2_path).unwrap();
+            let enc = bzip2::write::BzEncoder::new(f, bzip2::Compression::fast());
+            let mut builder = tar::Builder::new(enc);
+            let data = b"hello-onnxruntime-dll";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "pkg/lib/onnxruntime.dll", &data[..])
+                .unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let out_bz2 = tmp.path().join("out_bz2");
+        extract_archive(&bz2_path, &out_bz2).expect("tar.bz2 extraction must succeed in pure Rust");
+        assert_eq!(
+            std::fs::read(out_bz2.join("pkg").join("lib").join("onnxruntime.dll")).unwrap(),
+            b"hello-onnxruntime-dll"
+        );
+
+        // 2. Create and extract a real `.tgz` (`.tar.gz`) archive
+        let tgz_path = tmp.path().join("sample.tgz");
+        {
+            let f = std::fs::File::create(&tgz_path).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
+            let mut builder = tar::Builder::new(enc);
+            let data = b"hello-tgz";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "bin/tool", &data[..])
+                .unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let out_tgz = tmp.path().join("out_tgz");
+        extract_archive(&tgz_path, &out_tgz).expect("tgz extraction must succeed in pure Rust");
+        assert_eq!(
+            std::fs::read(out_tgz.join("bin").join("tool")).unwrap(),
+            b"hello-tgz"
+        );
+
+        // 3. Create and extract a real `.zip` archive
+        let zip_path = tmp.path().join("sample.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("piper/piper.exe", opts).unwrap();
+            zw.write_all(b"hello-piper-exe").unwrap();
+            zw.finish().unwrap();
+        }
+        let out_zip = tmp.path().join("out_zip");
+        extract_archive(&zip_path, &out_zip).expect("zip extraction must succeed in pure Rust");
+        assert_eq!(
+            std::fs::read(out_zip.join("piper").join("piper.exe")).unwrap(),
+            b"hello-piper-exe"
+        );
+
+        // 4. Verify path traversal paths are strictly rejected
+        assert!(sanitize_archive_rel_path(Path::new("../escape.txt")).is_none());
+        assert!(sanitize_archive_rel_path(Path::new("a/../../escape.txt")).is_none());
+        assert!(sanitize_archive_rel_path(Path::new("/abs/path.txt")).is_none());
+        assert_eq!(
+            sanitize_archive_rel_path(Path::new("./pkg/lib/a.dll")),
+            Some(std::path::PathBuf::from("pkg").join("lib").join("a.dll"))
+        );
+    }
 }

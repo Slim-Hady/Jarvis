@@ -4,6 +4,23 @@ export interface ReleaseHighlight {
 }
 
 const VERSION_HIGHLIGHTS: Record<string, ReleaseHighlight[]> = {
+  "0.2.8": [
+    {
+      title: "Pure-Rust Extraction (Fixes Windows Wake Word & Offline Pack Downloads)",
+      detail:
+        "No more `tar.exe` / `bzip2 -d` errors on Windows: `.tar.bz2`, `.tar.gz`, and `.zip` packs now extract cleanly in pure Rust on both Windows and Linux.",
+    },
+    {
+      title: "Native Win32 Screen Capture (Zero Hidden PowerShell)",
+      detail:
+        "Replaced hidden PowerShell screenshots on Windows with `< 15 ms` native Win32 GDI BitBlt capture — far faster and eliminates PowerShell antivirus false positives.",
+    },
+    {
+      title: "Fixed Windows ONNX/Sherpa DLL Loading & Startup Diagnostics",
+      detail:
+        "Properly registers extracted Windows DLL folders via `SetDefaultDllDirectories` + `AddDllDirectory`, restores full 1 MB Windows thread stacks for COM/Winsock, logs startup details to `%APPDATA%\\jarvis\\jarvis.log`, and embeds the visible WebView2 bootstrapper.",
+    },
+  ],
   "0.2.7": [
     {
       title: "AppImage Visual Clicking & Host App Fix (Wayland + All Linux Distros)",

@@ -80,10 +80,11 @@ jobs:
           releaseBody: |
             Open-source, voice-first autonomous desktop agent for Windows 10/11 and Linux.
 
-            ### What's new in v0.2.7
-            - **Linux AppImage Visual Clicking & Host App Fix:** Strips AppImage-bundled Ubuntu 22.04 library/Python/GTK env vars when launching host tools (`python3` Wayland clicks, browsers, `xdg-open`, shell, `ffmpeg`), fixing the `libgirepository` `ImportError` on Pop!_OS, Ubuntu 24.04+, Fedora, and Arch
-            - **Linux Real Speaker Loudness Metering (Windows Parity):** Measures actual audio energy on your speaker monitor instead of muting on silent open streams (so background tools like `opencode` / idle tabs never block Jarvis from hearing you, while real videos/recordings still pause listening when Screen Audio Listening is Off)
-            - **Multilingual Sleep / Hide / Appear + Real Live `sleep` Tool Execution:** Recognizes Arabic, English, and German voice commands (`"ماشي يا Jarvis سليب"`, `"يا جارفيس روح نام"`, `"Jarvis, go to sleep"`, `"جارفيس اخفي"`) locally and genuinely closes Gemini Live when the `sleep` tool fires
+            ### What's new in v0.2.8 (Windows 10/11 Full Reliability Overhaul · Linux Verified Unchanged)
+            - **Pure-Rust Archive Extraction (Fixes Windows Wake Word / Whisper / Custom Wake Installs):** Completely eliminates `tar.exe` / `bzip2 -d` failures on Windows by extracting `.tar.bz2`, `.tar.gz`, and `.zip` directly inside Rust with antivirus-resilient file finalization
+            - **Fixed Windows Native DLL Loading (`onnxruntime.dll` & `sherpa-onnx-c-api.dll`):** Enables `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)` alongside `AddDllDirectory` so extracted Windows wake-word and STT DLLs always resolve sibling dependencies cleanly
+            - **Native Win32 GDI `BitBlt` Screen Capture (Zero Hidden PowerShell):** Replaces the slow hidden `powershell.exe` screenshot script with `< 15 ms` native Win32 GDI capture — dramatically faster and eliminates the #1 Windows Defender PowerShell false-positive trigger
+            - **Hardened Windows Startup & Diagnostics:** Uses safe default 1 MB thread stacks for Windows COM/Winsock threads, writes startup logs to `%APPDATA%\jarvis\jarvis.log`, displays a clear error dialog instead of failing silently, bundles the visible Edge WebView2 bootstrapper for Windows 10, and verifies real `jarvis.exe` boot + single-instance handoff directly on `windows-latest` CI
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

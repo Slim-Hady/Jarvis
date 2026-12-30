@@ -1516,12 +1516,78 @@ async fn execute_verified_turn_actions(
     }
 }
 
-fn init_tracing() {
+struct StartupLogWriter {
+    file: Option<Arc<Mutex<std::fs::File>>>,
+}
+
+impl std::io::Write for StartupLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(buf);
+        if let Some(ref f) = self.file {
+            if let Ok(mut guard) = f.lock() {
+                let _ = guard.write_all(buf);
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = std::io::stderr().flush();
+        if let Some(ref f) = self.file {
+            if let Ok(mut guard) = f.lock() {
+                let _ = guard.flush();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn init_tracing(log_path: &std::path::Path) {
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log_path)
+        .ok()
+        .map(|f| Arc::new(Mutex::new(f)));
+
+    // Record any unexpected panic in `jarvis.log` (and show a Windows error dialog outside CI)
+    // so `windows_subsystem = "windows"` releases never vanish silently (`D-09`).
+    let panic_log_path = log_path.to_path_buf();
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("FATAL PANIC: {info}\n");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&panic_log_path)
+        {
+            use std::io::Write;
+            let _ = f.write_all(msg.as_bytes());
+        }
+        os_util::show_windows_error_dialog(
+            "Jarvis encountered an error",
+            &format!(
+                "Jarvis hit an unexpected error:\n\n{info}\n\nDetails were saved to:\n{}",
+                panic_log_path.display()
+            ),
+        );
+        prev_hook(info);
+    }));
+
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("jarvis_lib=debug,info"));
+    let writer_file = log_file.clone();
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .with_ansi(false)
         .with_target(true)
+        .with_writer(move || StartupLogWriter {
+            file: writer_file.clone(),
+        })
         .compact()
         .try_init();
 }
@@ -1529,10 +1595,9 @@ fn init_tracing() {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    init_tracing();
 
     // Enforce strict single-instance execution across Windows & Linux (`D-08`) BEFORE
-    // creating any tray icon, WebView window, or microphone stream.
+    // truncating `jarvis.log` or creating any tray icon, WebView window, or microphone stream.
     let instance_guard = match SingleInstanceGuard::acquire() {
         SingleInstanceOutcome::Acquired(guard) => Some(guard),
         SingleInstanceOutcome::AlreadyRunning => return,
@@ -1540,20 +1605,37 @@ pub fn run() {
     };
 
     let paths = AppPaths::resolve_default();
-    let runtime = AppRuntime::bootstrap(paths.clone())
-        .expect("failed to initialize Jarvis configuration and asset directories");
+    let log_path = paths.root_dir.join("jarvis.log");
+    init_tracing(&log_path);
+
+    let runtime = match AppRuntime::bootstrap(paths.clone()) {
+        Ok(rt) => rt,
+        Err(err) => {
+            error!(target: "jarvis::lifecycle", error = %err, "failed to bootstrap Jarvis runtime");
+            os_util::show_windows_error_dialog(
+                "Jarvis could not start",
+                &format!(
+                    "Failed to initialize Jarvis settings and folders:\n\n{err}\n\nLog: {}",
+                    log_path.display()
+                ),
+            );
+            return;
+        }
+    };
     if let Some(guard) = instance_guard {
         runtime.set_single_instance_guard(guard);
     }
 
     info!(
         target: "jarvis::lifecycle",
+        version = env!("CARGO_PKG_VERSION"),
         data_dir = %paths.root_dir.display(),
+        log_file = %log_path.display(),
         assistant = %runtime.config_snapshot().assistant_name,
         "starting Jarvis runtime"
     );
 
-    tauri::Builder::default()
+    let app_result = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(runtime)
         .setup(|app| {
@@ -1564,7 +1646,13 @@ pub fn run() {
 
             configure_floating_orb_window(handle);
             sync_assistant_identity(handle, &cfg.assistant_name);
-            setup_system_tray(handle, &cfg.assistant_name)?;
+            if let Err(err) = setup_system_tray(handle, &cfg.assistant_name) {
+                warn!(
+                    target: "jarvis::lifecycle",
+                    error = %err,
+                    "system tray initialization failed; continuing with main window"
+                );
+            }
 
             // Pre-warm the wake greeting and already-listening reply in RAM so both speak immediately.
             runtime.prewarm_voice_phrases(&cfg);
@@ -1646,16 +1734,31 @@ pub fn run() {
             commands::check_for_update,
             commands::install_update,
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building Jarvis")
-        .run(|app_handle, event| {
-            // Keep the lightweight Rust tray & voice service running with ZERO WebView
-            // windows open when the user closes the main window in background mode (`ADR-UI-06`).
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                let runtime = app_handle.state::<AppRuntime>();
-                if !runtime.is_quitting() && runtime.config_snapshot().run_in_background {
-                    api.prevent_exit();
-                }
+        .build(tauri::generate_context!());
+
+    let app = match app_result {
+        Ok(app) => app,
+        Err(err) => {
+            error!(target: "jarvis::lifecycle", error = %err, "failed to initialize Tauri / WebView2");
+            os_util::show_windows_error_dialog(
+                "Jarvis could not open its window",
+                &format!(
+                    "Failed to initialize the Jarvis desktop window (ensure Microsoft Edge WebView2 Runtime is installed):\n\n{err}\n\nLog: {}",
+                    log_path.display()
+                ),
+            );
+            return;
+        }
+    };
+
+    app.run(|app_handle, event| {
+        // Keep the lightweight Rust tray & voice service running with ZERO WebView
+        // windows open when the user closes the main window in background mode (`ADR-UI-06`).
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            let runtime = app_handle.state::<AppRuntime>();
+            if !runtime.is_quitting() && runtime.config_snapshot().run_in_background {
+                api.prevent_exit();
             }
-        });
+        }
+    });
 }

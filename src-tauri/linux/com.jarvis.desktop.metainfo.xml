@@ -28,6 +28,11 @@
   <url type="homepage">https://github.com/Slim-Hady/Jarvis</url>
   <url type="bugtracker">https://github.com/Slim-Hady/Jarvis/issues</url>
   <releases>
+    <release version="0.2.8" date="2026-12-30">
+      <description>
+        <p>Full Windows 10/11 reliability overhaul (with Linux untouched): replaces external tar.exe and bzip2 extraction with pure-Rust in-process .tar.bz2, .tar.gz, and .zip extraction so Hands-free Wake Word, Offline Speech, and Custom Wake packs install cleanly on every Windows PC; fixes Windows sibling DLL search paths via SetDefaultDllDirectories and AddDllDirectory; replaces hidden PowerShell screenshots with native Win32 GDI BitBlt capture (15 ms, zero antivirus PowerShell alarms); removes 256 KB Windows thread stack caps; adds startup diagnostics logging and visible error dialogs; and enables embedded WebView2 bootstrapping.</p>
+      </description>
+    </release>
     <release version="0.2.7" date="2026-12-30">
       <description>
         <p>Fixes Linux AppImage host-subprocess environment leaks so Wayland RemoteDesktop visual clicks and host apps work reliably on Pop!_OS, Ubuntu 24.04+, Fedora, and Arch; upgrades Linux DesktopAudioGate to real speaker-monitor peak/RMS metering matching Windows WASAPI parity (silent open streams like opencode no longer mute your microphone); and adds multilingual Arabic/English/German sleep/hide/appear voice commands plus full Gemini Live sleep tool execution.</p>

@@ -56,3 +56,64 @@ jobs:
       # Live model/mic tests self-skip when local model files or /tmp WAV fixtures are absent.
       - run: cargo test --lib
         working-directory: src-tauri
+
+      # Real Windows executable smoke test (`D-09`): proves `jarvis.exe` boots cleanly on real Windows,
+      # creates config.json & jarvis.log, binds Browser Bridge (47892) & Single-Instance (47893),
+      # and enforces single-instance handoff on a second launch.
+      - name: Windows real-binary launch smoke test
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --bin jarvis --manifest-path src-tauri/Cargo.toml
+          $exe = Resolve-Path "src-tauri/target/debug/jarvis.exe"
+          $logPath = Join-Path $env:APPDATA "jarvis\jarvis.log"
+          $cfgPath = Join-Path $env:APPDATA "jarvis\config.json"
+
+          $proc = Start-Process -FilePath $exe -PassThru
+          try {
+            $bridgeReady = $false
+            $guardReady = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 350
+              if ($proc.HasExited) {
+                if (Test-Path $logPath) { Get-Content $logPath }
+                throw "jarvis.exe exited prematurely with code $($proc.ExitCode)"
+              }
+              if (-not $guardReady) {
+                $t = Test-NetConnection -ComputerName 127.0.0.1 -Port 47893 -WarningAction SilentlyContinue
+                if ($t.TcpTestSucceeded) { $guardReady = $true }
+              }
+              if (-not $bridgeReady) {
+                $t2 = Test-NetConnection -ComputerName 127.0.0.1 -Port 47892 -WarningAction SilentlyContinue
+                if ($t2.TcpTestSucceeded) { $bridgeReady = $true }
+              }
+              if ($guardReady -and $bridgeReady) { break }
+            }
+
+            if (-not $guardReady) { throw "Single-instance port 47893 did not open on Windows" }
+            if (-not $bridgeReady) { throw "Browser Bridge port 47892 did not open on Windows" }
+            if (-not (Test-Path $cfgPath)) { throw "config.json was not created at $cfgPath" }
+            if (-not (Test-Path $logPath)) { throw "jarvis.log was not created at $logPath" }
+
+            $logText = Get-Content $logPath -Raw
+            if ($logText -match "FATAL PANIC") { throw "Found FATAL PANIC in jarvis.log:`n$logText" }
+
+            # Verify a second launch exits cleanly with code 0 via single-instance guard.
+            $dup = Start-Process -FilePath $exe -PassThru
+            if (-not $dup.WaitForExit(5000)) {
+              Stop-Process -Id $dup.Id -Force -ErrorAction SilentlyContinue
+              throw "Duplicate jarvis.exe did not exit via single-instance guard"
+            }
+            if ($dup.ExitCode -ne 0) {
+              throw "Duplicate jarvis.exe exited with unexpected code $($dup.ExitCode)"
+            }
+
+            Write-Host "=== Windows jarvis.log ==="
+            Get-Content $logPath
+            Write-Host "Windows real-binary smoke test PASSED!"
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+          }

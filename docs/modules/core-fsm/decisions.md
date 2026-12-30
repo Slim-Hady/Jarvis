@@ -81,3 +81,24 @@ All design decisions agreed for the `core-fsm` module (`src-tauri/src/{state,con
 - **Why:** Eliminates duplicate Jarvis instances (which caused double voices,
   double HUDs, and cross-instance speaker feedback loops) and ensures dismissing
   the floating HUD always stays dismissed.
+
+## D-09: Windows Runtime Hardening, Diagnostics Log, Visible WebView2 & Real Windows Launch CI
+- **Decision:**
+  1. Never shrink background thread stacks below the OS default on Windows (remove
+     `256 KB` caps on Windows COM `jarvis-media-gate` and Winsock
+     `jarvis-single-instance` threads so audio/AV hooks never trigger
+     `STATUS_STACK_OVERFLOW`).
+  2. Write structured runtime and panic diagnostics to `<data_dir>/jarvis.log`
+     (truncated cleanly per launch) and show a native Windows `MessageBoxW` error
+     dialog on fatal startup failure instead of failing silently under
+     `windows_subsystem = "windows"`.
+  3. Bundle WebView2 using `embedBootstrapper` with `silent: false` in
+     `tauri.conf.json` so Windows 10 machines missing Edge WebView2 install it
+     visibly and reliably.
+  4. Add a real Windows launch smoke test on GitHub Actions (`windows-latest`)
+     that executes `jarvis.exe`, verifies it stays alive, binds loopback ports
+     `47892` and `47893`, writes `config.json` and `jarvis.log`, and enforces
+     single-instance handoff before any release ships.
+- **Why:** Guarantees Windows builds are verified end-to-end as real running
+  executables (not just unit tests) and ensures any startup failure is immediately
+  diagnosable.

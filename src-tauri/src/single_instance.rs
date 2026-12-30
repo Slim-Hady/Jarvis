@@ -71,9 +71,14 @@ impl SingleInstanceGuard {
                     let thread_released = Arc::clone(&released);
                     let thread_focus = Arc::clone(&on_focus);
 
-                    let join = thread::Builder::new()
-                        .name("jarvis-single-instance".to_string())
-                        .stack_size(256 * 1024)
+                    let mut builder =
+                        thread::Builder::new().name("jarvis-single-instance".to_string());
+                    // Keep the full OS default stack on Windows so Winsock/AV hooks never overflow (`D-09`).
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        builder = builder.stack_size(256 * 1024);
+                    }
+                    let join = builder
                         .spawn(move || {
                             run_accept_loop(listener, thread_released, thread_focus);
                         })

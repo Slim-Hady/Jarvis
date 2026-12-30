@@ -63,10 +63,14 @@ impl DesktopAudioGate {
             return;
         }
         let gate_ref = Arc::clone(self);
-        let _ = thread::Builder::new()
-            .name("jarvis-media-gate".to_string())
-            .stack_size(256 * 1024)
-            .spawn(move || {
+        let mut builder = thread::Builder::new().name("jarvis-media-gate".to_string());
+        // Keep the full OS default stack (1 MB) on Windows where COM (`CoInitializeEx`)
+        // and audio/AV driver hooks can overflow a 256 KB stack (`D-09`).
+        #[cfg(not(target_os = "windows"))]
+        {
+            builder = builder.stack_size(256 * 1024);
+        }
+        let _ = builder.spawn(move || {
                 #[cfg(target_os = "windows")]
                 let _com = WinComInit::init();
 
