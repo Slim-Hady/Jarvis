@@ -9,7 +9,10 @@ use tauri::{AppHandle, Emitter, State};
 use tracing::{info, warn};
 
 use crate::audio::capture::InputDevice;
-use crate::audio::downloader::{download_default_assets as run_download, DOWNLOAD_PROGRESS_EVENT};
+use crate::audio::downloader::{
+    download_asset_pack as run_pack_download, download_default_assets as run_download,
+    AssetPackKind, DOWNLOAD_PROGRESS_EVENT,
+};
 use crate::browser_bridge::BrowserBridgeStatus;
 use crate::computer_control::ComputerControlStatus;
 use crate::config::{scan_assets, AppConfig, AssetsInventory, ConfigPatch};
@@ -185,6 +188,24 @@ pub async fn download_default_assets(
     let app_for_progress = app.clone();
 
     run_download(&paths, move |progress| {
+        let _ = app_for_progress.emit(DOWNLOAD_PROGRESS_EVENT, &progress);
+    })
+    .await?;
+
+    Ok(scan_assets(&paths))
+}
+
+#[tauri::command]
+pub async fn download_asset_pack(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    pack: AssetPackKind,
+) -> Result<AssetsInventory, String> {
+    info!(target: "jarvis::ipc", ?pack, "command: download_asset_pack");
+    let paths = runtime.paths().clone();
+    let app_for_progress = app.clone();
+
+    run_pack_download(&paths, pack, move |progress| {
         let _ = app_for_progress.emit(DOWNLOAD_PROGRESS_EVENT, &progress);
     })
     .await?;

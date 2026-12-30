@@ -85,6 +85,16 @@ All design decisions agreed for the `voice-pipeline` module (`src-tauri/src/audi
   - When `listen_to_desktop_audio == false` and external desktop media/recordings are playing, mic chunks are paused before Gemini Live and awake STT (0 CPU while sleeping or when toggled ON).
 - **Why:** Prevents laptop speakers playing recordings, videos, or calls from acoustically triggering Jarvis via an open desk mic, while letting the user opt in whenever they want Jarvis to listen to a recording and answer it.
 
+## ADR-VP-13: Modular On-Demand Asset Packs (~12–22 MB Default Wake Pack Instead of ~360 MB)
+- **Decision:** Split local voice/speech assets into four independent on-demand packs (`AssetPackKind`: `wake_lite`, `offline_voice`, `offline_stt`, `custom_wake`):
+  - **Cloud / Gemini Live start:** `0 MB` downloaded (Home no longer nags for Piper TTS when Gemini Live or Gemini Neural TTS is active).
+  - **`wake_lite` (default quick install — ~12 MB Linux / ~22 MB Windows):** Downloads ONLY OpenWakeWord `v0.5.1` (`3.5 MB`), ONNX Runtime `1.23.2` (`7.9 MB` Linux `.tgz` trimmed to `libonnxruntime.so*`; `18 MB` Windows shared runtime), and `silero_vad.onnx` (`0.6 MB`). Marks `kws_ready = true` without requiring the 114 MB Sherpa KWS bundle.
+  - **`offline_voice` (optional, ~82 MB):** Piper `en_US-ryan-medium` + Piper runtime (only needed for 100% offline TTS).
+  - **`offline_stt` (optional, ~40 MB `int8` on disk):** Whisper `tiny.en` `int8` + Sherpa runtime (only needed for 100% offline STT).
+  - **`custom_wake` (optional, ~15–45 MB):** Sherpa-ONNX Zipformer KWS (only needed for custom wake phrases beyond `"Hey Jarvis"`).
+  - Auto-purge abandoned `*.part` temp files before downloading so failed/interrupted runs never waste disk space.
+- **Why:** Cuts first-run download size by >94% (~360 MB → ~12–22 MB) while keeping 100% offline mode one click away in Settings → Voice & Audio.
+
 ## ADR-VP-12: Cross-Platform Piper & Sherpa Runtime Auto-Download & Windows `tar.exe`
 - **Decision:** Extend `downloader.rs` to install Piper Windows x64 (`piper_windows_amd64.zip` -> `voices/piper/piper.exe`) and Sherpa-ONNX Windows x64 shared runtime (`sherpa-onnx-v1.12.23-win-x64-shared-no-tts.tar.bz2`, `lib/sherpa-onnx-c-api.dll` + `lib/onnxruntime.dll`) alongside the existing Linux packages. On Windows invoke `%SystemRoot%\System32\tar.exe` (bsdtar) with `-xf` for `.zip` and `-xjf` for `.tar.bz2` (fallback to PowerShell `Expand-Archive` for `.zip`), always with `CREATE_NO_WINDOW`.
 - **Why:** Windows 10/11 `tar.exe` is libarchive/bsdtar which handles both `.zip` and `.tar.bz2`, whereas a developer's Git-for-Windows GNU `tar` earlier in PATH cannot read `.zip`. Using the absolute `System32\tar.exe` path guarantees consistent extraction. Preloading `onnxruntime.dll` by full path and adding its directory via `AddDllDirectory` resolves sibling DLL imports without mutating global `PATH`.

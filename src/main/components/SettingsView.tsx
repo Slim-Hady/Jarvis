@@ -5,6 +5,7 @@ import type {
   AppConfig,
   AppSnapshot,
   AssetFolderKind,
+  AssetPackKind,
   ConfigPatch,
   DownloadProgressEvent,
   ProviderProfile,
@@ -32,6 +33,7 @@ interface SettingsViewProps {
   onApplyPatch: (patch: ConfigPatch, successMsg?: string) => void;
   onToggleWakeWord: (enabled: boolean) => void;
   onDownloadDefaults: () => void;
+  onDownloadPack: (pack: AssetPackKind) => void;
   onTestGreeting: () => void;
   onTestShortcut: (id: string, name: string) => void;
   onResetShortcuts: () => void;
@@ -78,7 +80,8 @@ export function SettingsView({
   onChangeDraft,
   onApplyPatch,
   onToggleWakeWord,
-  onDownloadDefaults,
+  onDownloadDefaults: _onDownloadDefaults,
+  onDownloadPack,
   onTestGreeting,
   onTestShortcut,
   onResetShortcuts,
@@ -647,28 +650,107 @@ export function SettingsView({
 
             <div className="setting-row">
               <div className="setting-info">
-                <strong>Offline models</strong>
+                <strong>Wake Word pack (&ldquo;Hey Jarvis&rdquo; · ~12 MB)</strong>
                 <span>
-                  Wake model:{" "}
+                  Status:{" "}
                   <strong className={snapshot.kws_ready ? "status-ok" : "status-warn"}>
-                    {snapshot.kws_ready ? "Ready" : "Not downloaded"}
+                    {snapshot.kws_ready ? "Installed" : "Not installed"}
                   </strong>{" "}
-                  · {snapshot.assets.kws.detail}
+                  · Lightweight OpenWakeWord + ONNX Runtime + Silero VAD (0 MB needed if you only click the orb).
                 </span>
               </div>
               <div className="row-actions">
                 <button
                   type="button"
-                  className="btn btn-secondary"
+                  className="btn btn-secondary btn-sm"
                   disabled={downloading}
-                  onClick={onDownloadDefaults}
+                  onClick={() => onDownloadPack("wake_lite")}
                 >
-                  {downloading ? "Downloading..." : "Download Defaults"}
+                  {downloading
+                    ? "Downloading..."
+                    : snapshot.kws_ready
+                      ? "Reinstall"
+                      : "Install (~12 MB)"}
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={onTestGreeting}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onTestGreeting}>
                   Test Voice
                 </button>
               </div>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>Offline Voice pack (Piper Ryan · ~82 MB, optional)</strong>
+                <span>
+                  Status:{" "}
+                  <strong className={snapshot.tts_ready ? "status-ok" : "muted"}>
+                    {snapshot.tts_ready ? "Installed" : "Not installed"}
+                  </strong>{" "}
+                  · Only needed if you want 100% offline speech instead of Gemini Live / Fola Neural TTS.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={downloading}
+                onClick={() => onDownloadPack("offline_voice")}
+              >
+                {downloading
+                  ? "Downloading..."
+                  : snapshot.tts_ready
+                    ? "Installed"
+                    : "Install (~82 MB)"}
+              </button>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>Offline Speech pack (Whisper tiny.en · ~40 MB on disk, optional)</strong>
+                <span>
+                  Status:{" "}
+                  <strong className={snapshot.assets.stt_ready ? "status-ok" : "muted"}>
+                    {snapshot.assets.stt_ready ? "Installed" : "Not installed"}
+                  </strong>{" "}
+                  · Only needed for 100% offline speech recognition (Gemini Live &amp; Groq Whisper need 0 MB).
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={downloading}
+                onClick={() => onDownloadPack("offline_stt")}
+              >
+                {downloading
+                  ? "Downloading..."
+                  : snapshot.assets.stt_ready
+                    ? "Installed"
+                    : "Install"}
+              </button>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>Custom Wake Phrase pack (Sherpa KWS · optional)</strong>
+                <span>
+                  Status:{" "}
+                  <strong className={snapshot.assets.sherpa_kws_ready ? "status-ok" : "muted"}>
+                    {snapshot.assets.sherpa_kws_ready ? "Installed" : "Not installed"}
+                  </strong>{" "}
+                  · Only needed if you rename &ldquo;Hey Jarvis&rdquo; to a custom wake phrase.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={downloading}
+                onClick={() => onDownloadPack("custom_wake")}
+              >
+                {downloading
+                  ? "Downloading..."
+                  : snapshot.assets.sherpa_kws_ready
+                    ? "Installed"
+                    : "Install"}
+              </button>
             </div>
 
             {downloadProgress && (

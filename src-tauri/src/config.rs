@@ -633,6 +633,10 @@ pub fn save_config(paths: &AppPaths, config: &AppConfig) -> Result<(), String> {
 pub struct AssetsInventory {
     pub voices: Vec<VoicePack>,
     pub kws: KwsModelStatus,
+    pub oww_ready: bool,
+    pub sherpa_kws_ready: bool,
+    pub stt_ready: bool,
+    pub vad_ready: bool,
     pub voices_dir: String,
     pub models_dir: String,
 }
@@ -641,17 +645,28 @@ pub struct AssetsInventory {
 pub fn scan_assets(paths: &AppPaths) -> AssetsInventory {
     let voices = discover_voices(&paths.voices_dir);
     let kws = inspect_kws_model(&paths.kws_dir);
+    let oww_ready = crate::audio::openwakeword::is_oww_ready(&paths.models_dir);
+    let sherpa_kws_ready = crate::audio::wake_word::resolve_kws_files(&paths.kws_dir).is_some()
+        && crate::audio::wake_word::find_sherpa_c_api_lib(&paths.kws_dir).is_some();
+    let stt_ready = crate::audio::stt::resolve_stt_files(&paths.models_dir).is_some();
+    let vad_ready = crate::audio::stt::resolve_vad_model(&paths.models_dir).is_some();
 
     debug!(
         target: "jarvis::assets",
         voices = voices.len(),
         kws_ready = kws.ready,
+        oww_ready,
+        stt_ready,
         "scanned local assets"
     );
 
     AssetsInventory {
         voices,
         kws,
+        oww_ready,
+        sherpa_kws_ready,
+        stt_ready,
+        vad_ready,
         voices_dir: paths.voices_dir.to_string_lossy().to_string(),
         models_dir: paths.models_dir.to_string_lossy().to_string(),
     }

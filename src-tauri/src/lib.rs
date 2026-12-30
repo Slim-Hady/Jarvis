@@ -1508,6 +1508,7 @@ pub fn run() {
             commands::refresh_assets,
             commands::open_assets_folder,
             commands::download_default_assets,
+            commands::download_asset_pack,
             commands::test_greeting,
             commands::test_shortcut,
             commands::reset_default_shortcuts,

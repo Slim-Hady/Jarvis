@@ -176,7 +176,7 @@ export function MainApp() {
             wakePhrase={rt.snapshot.config.wake_phrase}
             pushToTalkShortcut={rt.draft.push_to_talk_shortcut}
             showControls={showHomeControls}
-            needsModels={!rt.snapshot.kws_ready || !rt.snapshot.tts_ready}
+            needsModels={!rt.snapshot.kws_ready}
             downloading={rt.downloading}
             downloadProgress={rt.downloadProgress}
             lastHeard={rt.lastHeard}
@@ -262,6 +262,7 @@ export function MainApp() {
             onApplyPatch={(patch, msg) => void rt.applyPatch(patch, msg)}
             onToggleWakeWord={(enabled) => void rt.toggleWakeWord(enabled)}
             onDownloadDefaults={() => void rt.downloadDefaults()}
+            onDownloadPack={(pack) => void rt.downloadPack(pack)}
             onTestGreeting={() => void rt.testGreeting(greetingPreview)}
             onTestShortcut={(id, name) => void rt.testShortcut(id, name)}
             onResetShortcuts={() => void rt.resetDefaultShortcuts()}

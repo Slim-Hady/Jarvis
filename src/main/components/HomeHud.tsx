@@ -205,8 +205,10 @@ export function HomeHud({
         <div className="home-setup">
           <div className="home-setup-row">
             <div className="home-setup-info">
-              <strong>Offline voice &amp; wake model needed</strong>
-              <span>Download Ryan voice (~63 MB) &amp; CPU wake-word (~15 MB)</span>
+              <strong>Optional: Hands-free Wake Word (&ldquo;Hey Jarvis&rdquo;)</strong>
+              <span>
+                Tiny ~12 MB wake pack — or just click the orb to talk right now with 0 MB download.
+              </span>
             </div>
             <button
               type="button"
@@ -214,7 +216,7 @@ export function HomeHud({
               disabled={downloading}
               onClick={onDownloadDefaults}
             >
-              {downloading ? "Downloading..." : "Download"}
+              {downloading ? "Downloading..." : "Install (~12 MB)"}
             </button>
           </div>
 

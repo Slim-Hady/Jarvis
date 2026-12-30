@@ -16,12 +16,12 @@ use crate::audio::sherpa_ffi::NativeKeywordSpotter;
 use crate::audio::WakeWordEngine;
 
 pub const MISSING_KWS_MODEL_ERROR: &str =
-    "Wake-word model not downloaded yet — click Download Default Assets in Settings";
+    "Wake-word pack not downloaded yet (~12 MB) — click Install Wake Word in Settings";
 
 pub const MISSING_KWS_RUNTIME_ERROR: &str =
-    "Wake-word runtime library is not installed yet — click Download Default Assets in Settings to install it automatically.";
+    "Wake-word runtime library is not installed yet — click Install Wake Word in Settings to install it automatically.";
 
-/// Readiness snapshot of the local `models/kws/` folder sent to the UI.
+/// Readiness snapshot of the local `models/kws/` (and lightweight `models/oww/`) folder sent to the UI.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KwsModelStatus {
     pub ready: bool,
@@ -41,14 +41,13 @@ pub struct KwsModelFiles {
     pub tokens: PathBuf,
 }
 
-/// Inspects `models/kws/` (and nested extracted folders) for both the required
-/// ONNX model files and the in-process Sherpa-ONNX shared runtime library.
+/// Inspects `models/kws/` and lightweight `models/oww/` for ready wake-word models and runtime.
 pub fn inspect_kws_model(kws_dir: &Path) -> KwsModelStatus {
-    let runtime_available = find_sherpa_c_api_lib(kws_dir).is_some();
+    let sherpa_runtime = find_sherpa_c_api_lib(kws_dir).is_some();
 
     if let Some(files) = resolve_kws_files(kws_dir) {
-        let detail = if runtime_available {
-            "Sherpa-ONNX KWS model and in-process runtime ready".to_string()
+        let detail = if sherpa_runtime {
+            "Wake-word models & runtime ready (supports custom phrases)".to_string()
         } else {
             MISSING_KWS_RUNTIME_ERROR.to_string()
         };
@@ -56,9 +55,23 @@ pub fn inspect_kws_model(kws_dir: &Path) -> KwsModelStatus {
             ready: true,
             model_dir: files.root_dir.to_string_lossy().to_string(),
             missing_files: Vec::new(),
-            runtime_available,
+            runtime_available: sherpa_runtime,
             detail,
         };
+    }
+
+    // Lightweight OpenWakeWord pack (`~12 MB` Linux / `~22 MB` Windows) makes "Hey Jarvis" ready
+    // without downloading the 114 MB Sherpa-ONNX bundle (`ADR-VP-13`).
+    if let Some(models_dir) = kws_dir.parent() {
+        if crate::audio::openwakeword::is_oww_ready(models_dir) {
+            return KwsModelStatus {
+                ready: true,
+                model_dir: models_dir.join("oww").to_string_lossy().to_string(),
+                missing_files: Vec::new(),
+                runtime_available: true,
+                detail: "Lightweight OpenWakeWord ('Hey Jarvis') ready".to_string(),
+            };
+        }
     }
 
     let missing_files = compute_missing_files(kws_dir);
@@ -66,7 +79,7 @@ pub fn inspect_kws_model(kws_dir: &Path) -> KwsModelStatus {
         ready: false,
         model_dir: kws_dir.to_string_lossy().to_string(),
         missing_files,
-        runtime_available,
+        runtime_available: sherpa_runtime,
         detail: MISSING_KWS_MODEL_ERROR.to_string(),
     }
 }

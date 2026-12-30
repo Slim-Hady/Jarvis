@@ -162,6 +162,10 @@ export interface KwsModelStatus {
 export interface AssetsInventory {
   voices: VoicePack[];
   kws: KwsModelStatus;
+  oww_ready: boolean;
+  sherpa_kws_ready: boolean;
+  stt_ready: boolean;
+  vad_ready: boolean;
   voices_dir: string;
   models_dir: string;
 }
@@ -258,6 +262,11 @@ export interface AppSnapshot {
 }
 
 export type AssetFolderKind = "voices" | "models";
+export type AssetPackKind =
+  | "wake_lite"
+  | "offline_voice"
+  | "offline_stt"
+  | "custom_wake";
 
 export interface DownloadProgressEvent {
   asset: string;

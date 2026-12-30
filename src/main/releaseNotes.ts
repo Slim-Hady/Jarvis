@@ -4,6 +4,23 @@ export interface ReleaseHighlight {
 }
 
 const VERSION_HIGHLIGHTS: Record<string, ReleaseHighlight[]> = {
+  "0.2.4": [
+    {
+      title: "Up to ~60% Smaller App Binary",
+      detail:
+        "Enabled size optimization, symbol stripping, and thin LTO in release builds so Windows (.exe/.msi) and Linux (.deb/.AppImage) downloads are much lighter with zero speed loss.",
+    },
+    {
+      title: "Tiny ~12 MB Wake-Word Pack (95% Smaller First Run!)",
+      detail:
+        "First launch no longer forces a ~360 MB offline download. Talk immediately with Gemini Live (0 MB), or install just the ~12 MB 'Hey Jarvis' wake pack — with Offline Piper Voice, Whisper tiny.en STT, and Custom Wake Phrase strictly optional in Settings → Voice & Audio.",
+    },
+    {
+      title: "Automatic Stale Download Cleanup",
+      detail:
+        "Automatically clears abandoned .part temp files from prior interrupted downloads to reclaim disk space.",
+    },
+  ],
   "0.2.3": [
     {
       title: "Listen to Screen / Recording Audio Control",
@@ -74,5 +91,5 @@ export function getHighlightsForVersion(version: string): ReleaseHighlight[] {
   if (VERSION_HIGHLIGHTS[clean]) {
     return VERSION_HIGHLIGHTS[clean];
   }
-  return VERSION_HIGHLIGHTS["0.2.3"];
+  return VERSION_HIGHLIGHTS["0.2.4"];
 }

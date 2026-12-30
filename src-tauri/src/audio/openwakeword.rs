@@ -66,37 +66,70 @@ pub fn supports_oww_phrase(phrase: &str) -> bool {
     norm == "HEY JARVIS" || norm == "JARVIS"
 }
 
-fn find_onnxruntime_lib(models_dir: &Path) -> Option<PathBuf> {
-    let kws_dir = models_dir.join("kws");
-    if let Some(c_api) = find_sherpa_c_api_lib(&kws_dir) {
-        if let Some(lib_dir) = c_api.parent() {
-            for name in ["libonnxruntime.so", "onnxruntime.dll", "libonnxruntime.dylib"] {
-                let p = lib_dir.join(name);
-                if p.is_file() {
+fn search_ort_in_dir(dir: &Path, depth: u8) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    for name in ["libonnxruntime.so", "onnxruntime.dll", "libonnxruntime.dylib"] {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                if n.starts_with("libonnxruntime.so") {
                     return Some(p);
                 }
             }
-            if let Ok(entries) = std::fs::read_dir(lib_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
-                        if n.starts_with("libonnxruntime.so") && p.is_file() {
-                            return Some(p);
-                        }
-                    }
-                }
-            }
+        } else if depth > 0 && p.is_dir() {
+            subdirs.push(p);
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = search_ort_in_dir(&sub, depth - 1) {
+            return Some(found);
         }
     }
     None
+}
+
+/// Resolves `libonnxruntime.so` / `onnxruntime.dll` from either the lightweight
+/// `models/oww/runtime/` pack (`~7.9 MB`) or an existing `models/kws/runtime/` install.
+pub fn find_onnxruntime_lib(models_dir: &Path) -> Option<PathBuf> {
+    if let Some(found) = search_ort_in_dir(&models_dir.join("oww").join("runtime"), 2) {
+        return Some(found);
+    }
+    let kws_dir = models_dir.join("kws");
+    if let Some(c_api) = find_sherpa_c_api_lib(&kws_dir) {
+        if let Some(lib_dir) = c_api.parent() {
+            if let Some(found) = search_ort_in_dir(lib_dir, 0) {
+                return Some(found);
+            }
+        }
+    }
+    search_ort_in_dir(&kws_dir.join("runtime"), 2)
+}
+
+/// Returns `true` when the lightweight OpenWakeWord `"Hey Jarvis"` models AND ONNX Runtime are installed.
+pub fn is_oww_ready(models_dir: &Path) -> bool {
+    resolve_oww_files(models_dir).is_some() && find_onnxruntime_lib(models_dir).is_some()
 }
 
 fn ensure_ort_initialized(models_dir: &Path) -> Result<Environment, String> {
     ORT_ENV
         .get_or_init(|| {
             let ort_path = find_onnxruntime_lib(models_dir).ok_or_else(|| {
-                "Bundled libonnxruntime shared library not found in models/kws/runtime/".to_string()
+                "ONNX Runtime library not installed yet — click Install Wake Word in Settings."
+                    .to_string()
             })?;
+            if let Some(parent) = ort_path.parent() {
+                crate::os_util::add_dll_search_dir(parent);
+            }
             let env = ort::init_from(&ort_path)
                 .map_err(|e| format!("Failed to load ONNX Runtime from {}: {e}", ort_path.display()))?
                 .with_name("jarvis-oww")

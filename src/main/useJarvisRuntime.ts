@@ -15,6 +15,7 @@ import {
   type AppConfig,
   type AppSnapshot,
   type AssetFolderKind,
+  type AssetPackKind,
   type AssetsInventory,
   type AssistantActivityEvent,
   type AssistantState,
@@ -277,10 +278,16 @@ export function useJarvisRuntime() {
     }
   }, []);
 
-  const downloadDefaults = useCallback(async () => {
+  const downloadPack = useCallback(async (pack: AssetPackKind) => {
+    const labels: Record<AssetPackKind, string> = {
+      wake_lite: "Wake Word pack ('Hey Jarvis' + VAD) installed.",
+      offline_voice: "Offline Piper voice (Ryan) installed.",
+      offline_stt: "Offline Whisper tiny.en STT installed.",
+      custom_wake: "Custom wake-phrase spotter installed.",
+    };
     setDownloading(true);
     setDownloadProgress({
-      asset: "all",
+      asset: pack,
       status: "starting",
       downloaded_bytes: 0,
       total_bytes: null,
@@ -290,12 +297,14 @@ export function useJarvisRuntime() {
     setNotice(null);
 
     try {
-      const assets = await invoke<AssetsInventory>("download_default_assets");
+      const assets = await invoke<AssetsInventory>("download_asset_pack", {
+        pack,
+      });
       const fresh = await invoke<AppSnapshot>("get_snapshot");
       setSnapshot({ ...fresh, assets });
       setNotice({
         tone: "success",
-        text: "Default Ryan voice and Sherpa-ONNX wake model downloaded.",
+        text: labels[pack],
       });
     } catch (err) {
       setNotice({ tone: "error", text: String(err) });
@@ -303,6 +312,10 @@ export function useJarvisRuntime() {
       setDownloading(false);
     }
   }, []);
+
+  const downloadDefaults = useCallback(async () => {
+    await downloadPack("wake_lite");
+  }, [downloadPack]);
 
   const testGreeting = useCallback(async (previewText: string) => {
     setNotice(null);
@@ -650,6 +663,7 @@ export function useJarvisRuntime() {
     refreshAssets,
     openAssetsFolder,
     downloadDefaults,
+    downloadPack,
     testGreeting,
     testShortcut,
     resetDefaultShortcuts,
