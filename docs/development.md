@@ -23,7 +23,7 @@ pnpm build                     # tsc type-check + production Vite bundle into di
 pnpm exec tsc --noEmit         # type-check only
 
 cd src-tauri
-cargo test --all-targets       # unit tests (60+ tests)
+cargo test --all-targets       # unit tests (60 unit tests)
 cargo check --all-targets      # fast compile check
 ```
 
