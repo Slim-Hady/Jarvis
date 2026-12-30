@@ -80,10 +80,10 @@ jobs:
           releaseBody: |
             Open-source, voice-first autonomous desktop agent for Windows 10/11 and Linux.
 
-            ### What's new in v0.2.2
-            - **Always-Visible Update Button & Top Banner (Windows, AppImage & Linux `.deb`):** Older builds automatically check GitHub Releases 5 s after launch and show a glowing **Update to vX.Y.Z** button in the Sidebar footer + a compact top banner on Home, Workspaces, and Settings (alongside your installed version badge)
-            - **One-Click Updates on Every Install Format:** Signed in-app download, verify, install & restart on Windows (`.exe`/`.msi`) and Linux (`AppImage`), plus direct `.deb` download with live progress and automatic OS package-installer launch on Debian/Ubuntu/Pop!_OS
-            - **Includes all `v0.2.1` Speed & Low-CPU Fixes:** Pure-Rust 20 ms screen vision (zero Python/Pillow on Windows & Linux), strict per-turn language mirroring (English never locks into Arabic), fast `LOW` thinking on Gemini Live, low-power adaptive Screen Eyes starting off by default, and lightweight orb UI
+            ### What's new in v0.2.3
+            - **Listen to Screen / Recording Audio Setting (Windows & Linux):** Off by default in **Settings → Voice & Audio** — Jarvis automatically pauses awake listening while videos, recordings, or media play on your speakers so it never answers your recordings. Turn it On whenever you want Jarvis to hear a recording/video and answer it
+            - **Top-Right Settings Updater & Release Badge:** Displays your installed version (`v0.2.3`), a **Check for Updates** button (with clear **"No update available"** feedback when current), and a one-click **Update & Restart** button when newer builds ship (Windows NSIS/MSI, Linux AppImage, and Linux `.deb` via PolicyKit)
+            - **What's New Feature Explanation:** Preview new release highlights inside the update banner before updating, plus an automatic **"Updated to vX.Y.Z — What's New"** modal right after upgrading
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

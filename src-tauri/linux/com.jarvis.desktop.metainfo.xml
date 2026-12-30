@@ -28,6 +28,11 @@
   <url type="homepage">https://github.com/Slim-Hady/Jarvis</url>
   <url type="bugtracker">https://github.com/Slim-Hady/Jarvis/issues</url>
   <releases>
+    <release version="0.2.3" date="2026-12-30">
+      <description>
+        <p>Adds Listen to screen/recording audio control in Settings (automatically pauses awake mic while videos or recordings play on speakers unless enabled), top-right Settings Check for Updates and one-click Update and Restart controls with release badge (including PolicyKit .deb upgrade on Linux), and a post-update What's New feature explanation modal.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-30">
       <description>
         <p>Universal in-app Update button and top banner across Windows (NSIS/MSI), Linux AppImage, and Linux .deb installs: automatic startup release detection on all platforms, one-click signed update and restart on Windows/AppImage, and one-click .deb download plus system package installer launch on Debian/Ubuntu/Pop!_OS.</p>

@@ -1,7 +1,7 @@
 {
   "name": "jarvis",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Jarvis — open-source, voice-first personal desktop agent for Windows 10/11 and Linux",
   "license": "MIT",
   "repository": "https://github.com/Slim-Hady/Jarvis",
