@@ -37,6 +37,9 @@ pub enum ShortcutAction {
         #[serde(default)]
         args: Vec<String>,
     },
+    CloseApp {
+        process_name: String,
+    },
     OpenUrl {
         url: String,
     },
@@ -218,18 +221,90 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
 
             info!(target: "jarvis::shortcuts", bin, args = ?full_args, "launching application shortcut");
 
-            Command::new(bin)
-                .args(&full_args)
+            let mut cmd = Command::new(bin);
+            cmd.args(&full_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| {
-                    warn!(target: "jarvis::shortcuts", bin, error = %e, "failed to launch application");
-                    format!("Could not open '{bin}': {e}")
-                })?;
+                .stderr(Stdio::null());
+            // Always launch desktop apps (especially terminals) in the user's home folder,
+            // never inheriting Jarvis's own binary/dev working directory (`src-tauri/`).
+            if let Some(home) = dirs::home_dir() {
+                cmd.current_dir(home);
+            }
+            cmd.spawn().map_err(|e| {
+                warn!(target: "jarvis::shortcuts", bin, error = %e, "failed to launch application");
+                format!("Could not open '{bin}': {e}")
+            })?;
 
             Ok(())
+        }
+
+        ShortcutAction::CloseApp { process_name } => {
+            let target = process_name.trim();
+            if target.is_empty() {
+                return Err("Application process name is empty".to_string());
+            }
+
+            info!(target: "jarvis::shortcuts", process_name = target, "closing application shortcut");
+
+            #[cfg(target_os = "linux")]
+            {
+                // Truthfully check whether the app is actually running before closing it (`FR-13`).
+                let check = Command::new("pgrep")
+                    .args(["-x", target])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let is_running = matches!(check, Ok(s) if s.success());
+                if !is_running {
+                    return Err(format!("'{target}' is not currently open"));
+                }
+
+                let status = Command::new("pkill")
+                    .args(["-TERM", "-x", target])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map_err(|e| format!("Failed to run pkill for '{target}': {e}"))?;
+
+                if !status.success() {
+                    return Err(format!("Could not close '{target}'"));
+                }
+                Ok(())
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                let exe = if target.to_ascii_lowercase().ends_with(".exe") {
+                    target.to_string()
+                } else {
+                    format!("{target}.exe")
+                };
+                let status = Command::new("taskkill")
+                    .args(["/IM", &exe])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map_err(|e| format!("Failed to close '{exe}': {e}"))?;
+                if !status.success() {
+                    return Err(format!("'{exe}' is not currently open"));
+                }
+                Ok(())
+            }
+
+            #[cfg(target_os = "macos")]
+            {
+                let status = Command::new("pkill")
+                    .args(["-TERM", "-x", target])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map_err(|e| format!("Failed to close '{target}': {e}"))?;
+                if !status.success() {
+                    return Err(format!("'{target}' is not currently open"));
+                }
+                Ok(())
+            }
         }
 
         ShortcutAction::OpenUrl { url } => {
@@ -290,12 +365,17 @@ pub fn execute_external_action(action: &ShortcutAction) -> Result<(), String> {
                 .spawn();
 
             #[cfg(not(target_os = "windows"))]
-            let res = Command::new("sh")
-                .args(["-c", trimmed])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            let res = {
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", trimmed])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                if let Some(home) = dirs::home_dir() {
+                    cmd.current_dir(home);
+                }
+                cmd.spawn()
+            };
 
             res.map_err(|e| format!("Could not run command '{trimmed}': {e}"))?;
             Ok(())
@@ -342,6 +422,27 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 fn words_fuzzy_equal(heard: &str, target: &str) -> bool {
     if heard == target {
+        return true;
+    }
+    // Common STT phonetic confusions for proper noun "jarvis" on accented speech.
+    if target == "jarvis"
+        && matches!(
+            heard,
+            "javis"
+                | "jarvas"
+                | "jarvus"
+                | "jarves"
+                | "jarvish"
+                | "travis"
+                | "drivers"
+                | "driver"
+                | "chavis"
+                | "service"
+                | "java"
+                | "javas"
+                | "charles"
+        )
+    {
         return true;
     }
     let max_len = heard.len().max(target.len());
@@ -450,9 +551,26 @@ mod tests {
             Some("builtin_turn_off")
         );
         assert_eq!(
+            match_transcript_to_shortcut("Drivers show", &vec![
+                ("builtin_appear".to_string(), "JARVIS SHOW".to_string()),
+            ])
+            .as_deref(),
+            Some("builtin_appear")
+        );
+        assert_eq!(
             match_transcript_to_shortcut("hello how is the weather", &shortcuts),
             None
         );
+    }
+
+    #[test]
+    fn close_app_fails_truthfully_when_not_running() {
+        let err = execute_external_action(&ShortcutAction::CloseApp {
+            process_name: "jarvis_definitely_not_running_xyz".to_string(),
+        })
+        .err()
+        .expect("closing non-running app must return truthful error");
+        assert!(err.contains("jarvis_definitely_not_running_xyz"));
     }
 
     #[test]
