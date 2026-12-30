@@ -694,10 +694,10 @@ pub fn open_folder_in_file_manager(dir: &Path) -> Result<(), String> {
     let child = crate::os_util::command("xdg-open").arg(dir).spawn();
 
     #[cfg(target_os = "windows")]
-    let child = Command::new("explorer").arg(dir).spawn();
+    let child = crate::os_util::command("explorer").arg(dir).spawn();
 
     #[cfg(target_os = "macos")]
-    let child = Command::new("open").arg(dir).spawn();
+    let child = crate::os_util::command("open").arg(dir).spawn();
 
     let spawned = child.map_err(|e| format!("Failed to open folder {}: {e}", dir.display()))?;
     crate::os_util::reap_child_in_background(spawned);

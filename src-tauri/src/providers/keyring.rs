@@ -108,7 +108,7 @@ pub fn store_secret(account: &str, label: &str, secret: &str) -> Result<(), Stri
     #[cfg(target_os = "macos")]
     {
         let _ = label;
-        let output = Command::new("security")
+        let output = crate::os_util::command("security")
             .args([
                 "add-generic-password",
                 "-U",
@@ -188,7 +188,7 @@ pub fn get_secret(account: &str) -> Result<Option<String>, String> {
 
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("security")
+        let output = crate::os_util::command("security")
             .args([
                 "find-generic-password",
                 "-s",
@@ -259,7 +259,7 @@ pub fn delete_secret(account: &str) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("security")
+        let _ = crate::os_util::command("security")
             .args([
                 "delete-generic-password",
                 "-s",
