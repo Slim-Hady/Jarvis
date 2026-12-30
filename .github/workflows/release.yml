@@ -78,13 +78,14 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: Jarvis ${{ github.ref_name }}
           releaseBody: |
-            Voice-first desktop agent for Windows 10/11 and Linux.
+            Open-source, voice-first autonomous desktop agent for Windows 10/11 and Linux.
 
-            ### What's new
-            - First packaged release with native WASAPI microphone capture and speech playback on Windows 10/11
-            - Offline Piper TTS and local Whisper base.en int8 speech-to-text, plus optional Groq Whisper STT
-            - Provider profiles: OpenCode CLI, Groq API, local OpenAI-compatible servers (Ollama / llama.cpp), and custom endpoints, with API keys in the OS Secure Keyring only
-            - Fast local desktop intents, verified multi-step actions, optional Browser Bridge extension (Firefox and Chromium MV3), and optional floating HUD orb
+            ### What's new in v0.2.0
+            - **Real-Time Gemini Live Voice & Screen Eyes (`gemini-live-1`):** ~350 ms speech-to-speech across 70+ languages (Arabic, English, German, etc.) with built-in Google Search, async tools, and opt-in 1 FPS desktop screen vision
+            - **Cross-Model Neural Voice (`Fola` on every model):** Choose between streaming Gemini Neural TTS (`Fola`, `Puck`, `Aoede`, etc.) across Groq, OpenCode, Local Ollama, and Workspaces — or 100% offline Piper (`Ryan`)
+            - **15-Step Autonomous Desktop Agent + Review / Full Access Mode:** Native structured tool calling, live step timeline (`JobActivityCard`), coordinate-grid screen vision with post-click red-crosshair & pixel-diff verification, cross-OS mouse/keyboard, files, shell, OpenCode coding delegation, and `ffmpeg` video editing
+            - **Workspaces & Living `plan.md`:** Persistent per-project and learning workspaces with live Markdown checklists, web research, and resizable panels
+            - **Zero-Setup Browser Control & Cross-OS Parity:** Respects your system default browser (Firefox, Edge, Chrome, Brave), zero Pop!_OS-only hardcodes across Windows 10/11 and Linux DEs (GNOME, KDE, COSMIC, XFCE, Hyprland, X11)
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

@@ -35,11 +35,12 @@ build_table() {
 | **Ubuntu 22.04+, Debian 12+, Pop!_OS 22.04+, Linux Mint 21+** | [Jarvis-Linux-Debian-Ubuntu.deb](__DL__/Jarvis-Linux-Debian-Ubuntu.deb) | Installs with `apt`, pulls in WebKitGTK, tray, and keyring helpers |
 
 **First run after installing:**
-1. Open **Settings → Voice & Audio** and click **Download Defaults** to fetch the Piper voice, Piper TTS runtime, wake-word model, and Whisper STT model (~185 MB into your user data folder).
-2. Turn **Wake Word** on (opt-in — microphone stays closed when off) or click the mic button.
-3. Open **Settings → Models** to pick your AI provider (OpenCode CLI, Groq API, local Ollama / OpenAI-compatible server, or custom endpoint).
+1. Open **Settings → Voice & Audio** and click **Download Defaults** to fetch the offline Piper voice (`Ryan`), wake-word model, and Whisper STT model (~185 MB into your user data folder).
+2. Turn **Wake Word** on (opt-in — microphone stays closed when off) or click the Home core to talk.
+3. Open **Settings → Models** to pick your AI provider (**Google Gemini** for real-time `gemini-live-1` voice & Screen Eyes, **Groq API**, **OpenCode CLI**, **Local Ollama**, or any OpenAI-compatible endpoint).
+4. Optional: in **Settings → Voice & Audio**, choose **Gemini Neural TTS (`Fola`)** to get natural multilingual voice (Arabic, English, German & 70+ languages) across **every** model, or stay on **Offline Piper (`Ryan`)** for 100% local voice.
 
-**Updates and private repositories:** signed updates work automatically from GitHub Releases on public repositories (AppImage on Linux, NSIS on Windows). While the repository is private or when installed from `.deb`, download the newer installer from the [Releases](https://github.com/__REPO__/releases) page.
+**Auto-updates:** signed updates work automatically from GitHub Releases on Windows (NSIS) and Linux AppImage. When installed from `.deb`, download and install the newer `.deb` from the [Releases](https://github.com/__REPO__/releases) page.
 
 **Windows SmartScreen:** the installer is not Authenticode code-signed yet, so Windows may show *"Windows protected your PC"*. Click **More info**, then **Run anyway**.
 

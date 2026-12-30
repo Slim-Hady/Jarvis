@@ -23,7 +23,7 @@ pnpm build                     # tsc type-check + production Vite bundle into di
 pnpm exec tsc --noEmit         # type-check only
 
 cd src-tauri
-cargo test --all-targets       # unit tests (60 tests)
+cargo test --lib               # unit tests (89 tests)
 cargo check --all-targets      # fast compile check
 ```
 
@@ -40,14 +40,20 @@ src-tauri/src/
 ├── commands.rs       # Thin Tauri IPC handlers
 ├── os_util.rs        # CREATE_NO_WINDOW command helper, http(s) URL allowlist, ShellExecuteW, app spawn
 ├── updater.rs        # Signed Tauri updater integration (graceful on private repos and non-AppImage Linux)
-├── audio/            # capture.rs, win_audio.rs (WASAPI), wake_word.rs, openwakeword.rs, stt.rs, tts.rs, downloader.rs, sherpa_ffi.rs
+├── live_voice.rs     # Real-time Gemini Live (gemini-live-1) bidirectional AV WebSocket & async tools
+├── agent.rs, jobs.rs # 15-step autonomous loop, safety gate, tab-spam guard & live job timeline
+├── computer_control.rs # Cross-OS gridded vision, fractional-scale input, files, shell, OpenCode & ffmpeg
+├── workspaces.rs     # Persistent per-project/learning workspaces with plan.md & checklist tracking
+├── web_research.rs   # Built-in web search and page text reader
+├── audio/            # capture.rs, win_audio.rs (WASAPI), wake_word.rs, openwakeword.rs, stt.rs, tts.rs, gemini_tts.rs, streaming_out.rs, downloader.rs, sherpa_ffi.rs
 ├── desktop/          # mod.rs (verified OS actions), fast_intent.rs (<20 ms router), system_eyes.rs (telemetry)
 ├── providers/        # mod.rs (tool parsing & dispatch), openai_compat.rs, opencode.rs, keyring.rs (OS keyring)
 ├── browser_bridge.rs # Loopback 127.0.0.1:47892 RFC-6455 server with extension Origin allowlist
-└── memory.rs         # Persistent rolling conversation memory (conversation.json)
+├── cdp_browser.rs    # Zero-setup Chromium CDP browser controller
+└── memory.rs         # Persistent rolling conversation memory
 
 src/                  # React 19 + TypeScript UI
-├── main/             # Main desktop shell, Home HUD, ModelsTab, SettingsView, ShortcutsTab
+├── main/             # Main desktop shell, Home HUD, WorkspacesView, JobActivityCard, ModelsTab, SettingsView, ShortcutsTab
 ├── companion/        # Optional floating HUD orb window UI
 └── components/       # Shared orbital JarvisOrb animation component
 

@@ -8,17 +8,17 @@ skinparam ranksep 40
 title Component Diagram — Core Engine
 
 Container(ui, "UI Layer", "Desktop App + Opt-in Orb", "Displays voice Home HUD, settings, and confirmations.")
-Container(voice, "Voice Service", "Audio Pipeline", "Wake-word, STT, and TTS.")
+Container(voice, "Voice Service", "Audio Pipeline", "Local wake-word, 16k/24k PCM, STT & TTS.")
 
 Container_Boundary(core, "Core Engine") {
     Component(fsm, "State Machine", "Coordinator", "Authoritative session state.")
-    Component(router, "Intent Router", "Dispatcher", "Fast local path vs AI path.")
-    Component(context_skills, "Context & Skills", "Prompt Builder", "History, defaults, silent skills.")
-    Component(model_gw, "Model Gateway", "Provider Interface", "Streaming, cancel, no silent fallback.")
+    Component(router, "Intent Router", "Dispatcher", "Fast local path, REST, or Live AV.")
+    Component(context_skills, "Context & Skills", "Prompt Builder", "Workspace plans, history, desktop context.")
+    Component(model_gw, "Model & Live Gateway", "Provider Interface", "REST tools & real-time AV WebSocket.")
 
-    Component(safety_gate, "Safety Gate", "Policy Enforcer", "Capability grants & single approval.")
-    Component(job_runner, "Job Coordinator", "Async Runner", "Non-blocking long-running tasks.")
-    Component(action_exec, "Action Executor", "Tool Runner", "Desktop, browser, and coding actions.")
+    Component(safety_gate, "Safety Gate", "Policy Enforcer", "Review/Full access, tab & secret guards.")
+    Component(job_runner, "Job Coordinator", "Async Runner", "15-step & async live tool runner.")
+    Component(action_exec, "Cross-OS Executor", "Tool Runner", "Browser, vision, OS input, code & media.")
     Component(verifier, "Outcome Verifier", "Validator", "Verifies real outcome & logs audit.")
     Component(update_svc, "Update Service", "Signed Updater", "Checks & installs signed releases.")
 

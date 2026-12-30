@@ -16,5 +16,5 @@ Start with the [README](../README.md) for downloads, first-run setup, and what J
 - [User stories & traceability](product/user-stories.md) — `US-*` stories mapped to requirements
 - [UI/UX spec](product/ui-ux-spec.md) — desktop shell, Home HUD, and optional floating orb
 - [System architecture (C4)](architecture/architecture.md) — context, container, component, FSM, sequence, and data model diagrams
-- [Module specs & decisions](modules/) — `core-fsm`, `voice-pipeline`, `voice-shortcuts`, `desktop-ui`, `desktop-actions`, `model-providers`, `browser-bridge`, `release-packaging`
+- [Module specs & decisions](modules/) — `core-fsm`, `live-voice`, `autonomous-agent`, `computer-control`, `workspaces`, `web-research`, `voice-pipeline`, `voice-shortcuts`, `desktop-ui`, `desktop-actions`, `model-providers`, `browser-bridge`, `release-packaging`
 - [Project-wide ADRs](decisions/README.md) — cross-cutting architectural decisions

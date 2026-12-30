@@ -10,11 +10,11 @@ Person(user, "User", "Interacts by voice, push-to-talk, or text.")
 
 System_Boundary(jarvis_system, "Jarvis") {
     Container(companion_ui, "Floating HUD Orb", "Opt-in Desktop Orb", "Optional floating orbital HUD (off by default).")
-    Container(workspace_ui, "Control Workspace", "Desktop App", "Collapsible sidebar, voice Home HUD, and settings.")
-    Container(voice_service, "Voice Service", "Audio Pipeline", "Wake-word detection, speech-to-text, and text-to-speech.")
-    Container(core_engine, "Core Engine", "Application Backend", "State machine, routing, skills, safety gate, and execution.")
+    Container(workspace_ui, "Control Workspace", "Desktop App", "Voice Home HUD, Workspaces with plan.md, and settings.")
+    Container(voice_service, "Voice Service", "Audio Pipeline", "Local wake-word, live PCM streaming, STT & TTS.")
+    Container(core_engine, "Core Engine", "Application Backend", "State machine, live voice/vision, safety gate & execution.")
 
-    ContainerDb(local_db, "Local Database", "Embedded SQL", "Conversations, activity log, grants, and jobs.")
+    ContainerDb(local_db, "Workspaces & Memory", "Local Files", "Per-workspace history, plan.md roadmaps, and TODOs.")
     ContainerDb(config_store, "Settings Store", "Local Config", "User preferences and defaults (no secrets).")
     Container(asset_store, "Asset Store", "Local Files", "Voice models, language packs, and skills.")
 }
@@ -26,7 +26,7 @@ System_Ext(keyring, "OS Credential Store", "Encrypted API keys only.")
 
 Rel(user, voice_service, "Voice input / audio output")
 Rel(user, companion_ui, "Optional HUD visual / Stop")
-Rel(user, workspace_ui, "Home HUD & settings")
+Rel(user, workspace_ui, "Home HUD, Workspaces & settings")
 
 Rel(voice_service, core_engine, "Wake events & transcripts", "In-process")
 Rel(companion_ui, core_engine, "Stop & state events", "IPC")
@@ -38,7 +38,7 @@ Rel(core_engine, asset_store, "Skills metadata", "File I/O")
 Rel(voice_service, asset_store, "Voice & wake models", "File I/O")
 Rel(core_engine, keyring, "API keys", "Keyring API")
 
-Rel(core_engine, ai_providers, "Prompts & streaming", "HTTPS / Local")
+Rel(core_engine, ai_providers, "Prompts & real-time AV stream", "HTTPS / WSS / Local")
 Rel(core_engine, coding_agent, "Coding workflows", "Local API")
 Rel(core_engine, host_os, "Actions, telemetry & browser bridge", "OS APIs / WS")
 

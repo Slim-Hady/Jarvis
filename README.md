@@ -4,15 +4,15 @@
 
 # Jarvis
 
-**Your voice-first desktop agent — local ears, local voice, your choice of brain.**
+**Your voice-first autonomous desktop agent — real-time neural voice & screen vision, offline-ready, your choice of AI brain.**
 
-Say **"Hey Jarvis"** to wake, then speak naturally.<br>
-It opens apps and sites, controls volume and media, works inside your real logged-in browser tabs, and replies out loud with your choice of OpenCode, Groq, or local AI models.
+Say **"Hey Jarvis"** to wake, then speak naturally in **Arabic, English, German, or 70+ languages**.<br>
+It hears and speaks in real time (~350 ms via Gemini Live), sees your screen when you allow it, controls your real desktop & browser with visual verification, runs coding & video editing tasks, and works with **Google Gemini, Groq, OpenCode, Local Ollama, or any custom endpoint**.
 
 <a href="https://github.com/Slim-Hady/Jarvis/releases/latest/download/Jarvis-Windows-Setup.exe"><img src="docs/media/download-windows.svg" width="300" alt="Download Jarvis for Windows"></a>
 <a href="https://github.com/Slim-Hady/Jarvis/releases/latest/download/Jarvis-Linux.AppImage"><img src="docs/media/download-linux.svg" width="300" alt="Download Jarvis for Linux"></a>
 
-<sub>Version 0.1.0 · Windows 10 (22H2) and 11, Linux x86_64 · free and open source (MIT) · offline wake word, speech-to-text, and speech synthesis by default<br>Not sure which file? The <a href="https://github.com/Slim-Hady/Jarvis/releases/latest">release page</a> has a table for every system · <a href="https://github.com/Slim-Hady/Jarvis/releases">all versions</a><br>While this repository is private, release downloads require signing in with an account that has access.</sub>
+<sub>Version 0.2.0 · Windows 10 (22H2) and 11, Linux x86_64 · free and open source (MIT) · real-time Gemini Live voice &amp; Screen Eyes + 100% offline wake word, Whisper STT, and Piper TTS<br>Not sure which file? The <a href="https://github.com/Slim-Hady/Jarvis/releases/latest">release page</a> has a table for every system · <a href="https://github.com/Slim-Hady/Jarvis/releases">all versions</a></sub>
 
 <br>
 
@@ -57,16 +57,30 @@ While awake, spoken phrases are matched locally with fuzzy phonetic matching (ha
 - Add unlimited **custom shortcuts** with your own trigger phrase: **Open App**, **Open URL**, **Shell Command**, or built-in HUD actions — each with an editable spoken reply template (`{user}` and `{assistant}` placeholders supported).
 - If offline STT models are not downloaded yet, an awake CPU keyword spotter still recognizes your voice shortcuts directly.
 
+### Real-time voice, 70+ languages & `Fola` neural voice on every model
+
+- **Real-Time Gemini Live Mode (`gemini-live-1`):** When Google Gemini is your active provider, waking Jarvis opens a live bidirectional audio stream (~350 ms latency, 0 MB local Whisper RAM) that understands your real accent and speaks back naturally across **70+ languages** (including Arabic, English, and German) with built-in Google Search and non-blocking async tools. Closing or saying `"Jarvis, sleep"` immediately drops the WebSocket so zero audio leaves your PC on standby.
+- **Opt-in Screen Eyes (`Live 1 FPS`):** Toggle **Screen Eyes** on the Home HUD anytime so Jarvis can watch your screen continuously and explain errors, code, or UI on the fly — or keep it **Off** for full privacy and on-demand screenshots only.
+- **Choose `Fola` or offline `Ryan` on ANY model:** In **Settings → Voice & Audio**, choose **Gemini Neural TTS (`Fola`, `Puck`, `Aoede`, etc.)** so even **Groq, OpenCode, and Local Ollama** speak naturally in Arabic, German, and English — or pick **Offline Piper (`Ryan`)** for 100% local voice with zero internet.
+
+### 15-step autonomous desktop agent & persistent Workspaces
+
+- **Review Access vs. Full Access:** Switch live between **Review Access** (pauses once before mutating files, shell commands, clicks, or code edits) and **Full Access** (hands-free multi-step execution) right from Settings or the live **Job Activity Card**. Secret paths (`.env`, `.ssh`, private keys, keyring) are always blocked.
+- **Gridded Vision & Self-Verification:** Screenshots overlay a `0..1000` cyan coordinate ruler grid, scale accurately across mixed-DPI multi-monitor setups, measure before/after pixel diff, and automatically return a post-click red-crosshair screenshot so Jarvis verifies its real outcome instead of guessing.
+- **Full PC, Coding & Media Tools:** Find and open local files directly (`"open my CV"`), read/write/edit code files, run bounded shell commands, delegate multi-file coding to OpenCode, search & read the web, and edit videos via `ffmpeg` (`trim`, `extract_audio`, `compress`, `resize`, `mute`, `speed`, `convert`).
+- **Workspaces & Living `plan.md`:** Create dedicated project or learning workspaces (e.g. *Learn German*, *System Design*) with custom prompt instructions, isolated conversation memory, and a live resizable `plan.md` checklist that Jarvis researches and updates with you.
+
 ### Choose your AI brain — never switched behind your back
 
-<img src="docs/media/models.png" width="100%" alt="Settings Models tab: OpenCode provider card with searchable model list from opencode CLI, Test Connection, and Add Provider">
+<img src="docs/media/models.png" width="100%" alt="Settings Models tab: provider cards with searchable model list, Test Connection, and Add Provider">
 
 Pick or add providers in **Settings → Models**. Model IDs are loaded dynamically from your selected provider, and **Test Connection** checks real connectivity and auth before you rely on it:
 
 | Provider | How it works | Auth |
 | --- | --- | --- |
+| **Google Gemini** | Powers both **Real-Time Gemini Live (`gemini-live-1`)** audio/vision streaming, **Gemini Neural TTS (`Fola`)** across all models, and fast multimodal REST tool calling (`gemini-2.5-flash` / `gemini-3.x`) | API key stored **only** in the OS Secure Keyring |
 | **OpenCode CLI** | Runs your locally installed `opencode` CLI (`opencode models` list is searchable and refreshed live) using your existing OpenCode login | Handled by OpenCode itself — Jarvis never asks for your password |
-| **Groq API** | Fast hosted inference via `https://api.groq.com/openai/v1` — also unlocks optional **Groq Whisper Large v3 Turbo** cloud speech-to-text (0 MB local STT RAM) | API key stored **only** in the OS Secure Keyring |
+| **Groq API** | Fast hosted inference via `https://api.groq.com/openai/v1` — also unlocks optional **Groq Whisper Large v3 Turbo** cloud speech-to-text (0 MB local STT RAM, 99 languages) | API key stored **only** in the OS Secure Keyring |
 | **Local Mode** | Any local OpenAI-compatible runtime — **Ollama**, **llama.cpp**, **LM Studio** (e.g. `http://localhost:11434/v1`) for 100% local AI conversations | No API key needed locally |
 | **Custom OpenAI-Compatible** | OpenRouter, DeepSeek, Together, Mistral, vLLM, or any custom `/v1` endpoint you configure | Optional API key stored **only** in the OS Secure Keyring |
 
@@ -122,8 +136,7 @@ If Windows shows *"Windows protected your PC"*, click **More info**, then **Run 
 **Updates**: Jarvis includes a **signed Tauri updater** (ed25519/minisign signatures verified before any install; microphone and speech stop cleanly before an update restarts the app). Check manually under **Settings → Desktop & Power → Updates**, or let the quiet startup check look for releases.
 
 - **Built-in updates apply on Windows (NSIS)** and **Linux AppImage** (the AppImage updates itself in place).
-- **`.deb` installs**: download and install the newer `.deb` from Releases when you want to update.
-- **Private repository note:** GitHub serves release downloads anonymously **only on public repositories**. While this repository is private, startup update checks quietly skip the 404 feed and **Check for updates** explains to download from Releases. The day the repository is made public, signed auto-updates work immediately with no settings change. Installing a newer Windows NSIS build also updates your existing installation in place.
+- **`.deb` installs**: download and install the newer `.deb` from Releases when you want to update. Installing a newer Windows NSIS build also updates your existing installation in place.
 
 ### 2. Download the offline voice & wake models
 
@@ -212,7 +225,7 @@ The [docs](docs/README.md) cover installation and usage across platforms in deta
 - [Privacy & security](docs/privacy.md) — exact network calls, what context is sent to which provider, mic lifecycle, bridge security
 - [Troubleshooting](docs/troubleshooting.md) — mic permissions, missing models/runtimes, SmartScreen, `.deb` / AppImage issues, full quit
 - [Development guide](docs/development.md) — local setup, architecture layout, packaging commands, release process and signing keys
-- [System architecture (C4 & FSM diagrams)](docs/architecture/architecture.md) and [module specs & decisions](docs/modules/) (`core-fsm`, `voice-pipeline`, `voice-shortcuts`, `desktop-ui`, `desktop-actions`, `model-providers`, `browser-bridge`, `release-packaging`)
+- [System architecture (C4 & FSM diagrams)](docs/architecture/architecture.md) and [module specs & decisions](docs/modules/) (`core-fsm`, `live-voice`, `autonomous-agent`, `computer-control`, `workspaces`, `web-research`, `voice-pipeline`, `voice-shortcuts`, `desktop-ui`, `desktop-actions`, `model-providers`, `browser-bridge`, `release-packaging`)
 - [Product requirements](docs/product/requirements.md), [user stories](docs/product/user-stories.md), and [UI/UX spec](docs/product/ui-ux-spec.md)
 
 Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, invariants, and PR checks.
@@ -259,16 +272,20 @@ Installers land in `src-tauri/target/release/bundle/{nsis,msi,deb,appimage}/`. N
 src-tauri/src/
   lib.rs, state.rs, window.rs, config.rs, commands.rs, os_util.rs, updater.rs
                                     # FSM coordinator, tray/orb lifecycle, config, IPC, updater
-  audio/                            # mic capture (WASAPI / PipeWire), KWS, Whisper STT, Piper TTS
-  desktop/                          # fast local intent router, verified actions, live telemetry
-  providers/                        # OpenCode, Groq, local, custom OpenAI-compatible + keyring
-  browser_bridge.rs                 # loopback RFC-6455 server with extension Origin check
+  live_voice.rs                     # Real-time Gemini Live (gemini-live-1) bidirectional AV & async tools
+  agent.rs, jobs.rs                 # 15-step autonomous loop, safety gate, tab-spam guard & job timeline
+  computer_control.rs               # Cross-OS gridded vision, fractional-scale input, files, shell & ffmpeg
+  workspaces.rs, web_research.rs    # Persistent workspaces with plan.md checklists & built-in web search
+  audio/                            # Mic capture (WASAPI/PipeWire), KWS, STT, Piper TTS, Gemini Neural TTS & 24kHz sink
+  desktop/                          # Fast local intent router, cross-OS app/browser actions & system telemetry
+  providers/                        # Google Gemini, OpenCode, Groq, Local, custom OpenAI-compatible + OS keyring
+  browser_bridge.rs, cdp_browser.rs # Loopback RFC-6455 extension bridge + zero-setup Chromium CDP controller
 extensions/
   browser-bridge/                   # Firefox extension (MV2)
   browser-bridge-chromium/          # Chrome / Edge / Brave extension (MV3)
-src/main/                           # Main desktop UI, Home HUD, Settings & Models tabs
+src/main/                           # Main desktop UI: Home HUD, Workspaces, JobActivityCard, Settings & Models
 src/companion/                      # Optional floating HUD orb window UI
-docs/                               # Product, C4 architecture, user guides, per-module specs
+docs/                               # Product, C4 architecture, user guides, per-module specs & ADRs
 ```
 
 **Disk space.** Rust build output grows fast; `cd src-tauri && cargo clean` reclaims it.

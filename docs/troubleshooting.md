@@ -49,8 +49,12 @@ Jarvis's Windows installers are not Authenticode code-signed. Click **More info 
 
 ## Updates aren't installing automatically
 
-- Built-in signed updates require reaching GitHub's release feed for this repository. **While `Slim-Hady/Jarvis` is private, GitHub returns 404 for unauthenticated release downloads** — Jarvis intentionally skips silently on startup and explains this when you click **Check for updates**. Download the latest installer from [Releases](https://github.com/Slim-Hady/Jarvis/releases) while private, or make the repository public.
-- On Linux, built-in updates apply to the **AppImage** (it updates itself in place). If you installed `.deb`, download and install the newer `.deb` instead.
+- Built-in signed updates apply to **Windows (NSIS)** and **Linux AppImage** (the AppImage updates itself in place) directly from [Releases](https://github.com/Slim-Hady/Jarvis/releases).
+- If you installed `.deb`, download and install the newer `.deb` package from Releases.
+
+## Wayland multi-monitor clicks on Linux
+
+- When the Linux Wayland Remote Desktop permission dialog opens on your first click, **select all monitors** you want Jarvis to control and click Share. If only one monitor is shared, Jarvis will report truthfully when a target lies on an unshared display.
 
 ## Quitting completely vs running in the background
 

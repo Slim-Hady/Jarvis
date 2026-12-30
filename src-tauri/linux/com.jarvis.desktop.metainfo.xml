@@ -28,6 +28,11 @@
   <url type="homepage">https://github.com/Slim-Hady/Jarvis</url>
   <url type="bugtracker">https://github.com/Slim-Hady/Jarvis/issues</url>
   <releases>
+    <release version="0.2.0" date="2026-12-30">
+      <description>
+        <p>Real-time Gemini Live voice and opt-in Screen Eyes vision, cross-model Gemini Neural TTS (Fola across 70+ languages), persistent Workspaces with plan.md roadmaps, 15-step autonomous desktop agent with Review and Full Access modes, coordinate-grid vision verification, and ffmpeg media editing.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-30">
       <description>
         <p>First packaged release for Windows 10/11 (NSIS and MSI) and Linux (deb and AppImage).</p>

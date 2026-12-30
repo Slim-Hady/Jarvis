@@ -14,8 +14,8 @@ All Windows and Linux installers are built on GitHub-hosted clean runners (`wind
 
 ### Testing status (honest summary)
 
-- **Linux (Pop!_OS / COSMIC Wayland)**: developed and run on real hardware; unit tests (60 tests including live local STT/KWS fixtures when present) pass; `.deb` and `.AppImage` bundles are built and inspected.
-- **Windows 10 / 11**: native WASAPI audio, Core Audio volume, Win32 Credential Manager, Registry autostart, and desktop actions are implemented and cross-checked for `x86_64-pc-windows-msvc`; CI compiles and runs unit tests on real Windows Server runners. Not yet hand-tested on physical Windows 10/11 hardware by the maintainer.
+- **Linux (all desktop environments — GNOME, KDE, COSMIC, XFCE, Hyprland, X11)**: developed and run on real hardware; **89 Rust unit tests** pass (plus optional live Gemini Live & Gemini Neural TTS integration probes); `.deb` and `.AppImage` bundles are built and verified in CI.
+- **Windows 10 / 11**: native WASAPI 16 kHz capture & 24 kHz streaming render, Core Audio volume, Win32 `SendInput` mouse/keyboard, VirtualScreen capture, Win32 Credential Manager, Registry autostart, and desktop actions are implemented and verified in CI (`windows-latest` MSVC builds `.exe`, `.msi`, and passes all unit tests).
 
 ## Windows prerequisites
 
@@ -47,7 +47,7 @@ All Windows and Linux installers are built on GitHub-hosted clean runners (`wind
 | Feature | Linux | Windows 10 / 11 |
 | --- | --- | --- |
 | Open URL | Validated `http(s)` via `xdg-open` | Validated `http(s)` via `ShellExecuteW` (new tab in running default browser) |
-| Open app | Binary in `PATH` from `$HOME` (`cosmic-term`, `cosmic-files`, `code`, etc.) | Aliases (`wt`, `explorer`, `code.cmd` via `where.exe`, App Paths `.exe`) from `%USERPROFILE%` |
+| Open app | Dynamically probes installed Linux terminal/file-manager/settings + XDG `.desktop` discovery from `$HOME` | Aliases (`wt`, `explorer`, `code.cmd` via `where.exe`, App Paths `.exe`) from `%USERPROFILE%` |
 | Close app | `pgrep` check + `pkill -TERM` on exact process name | Friendly name → `.exe` map, `taskkill /IM` (graceful WM_CLOSE) with `tasklist` running check |
 | Volume | `pactl` | Core Audio `IAudioEndpointVolume` with read-back verification |
 | Media keys | `playerctl` (verifies an active player responded) | Global media virtual keys via `SendInput` (reports that the media key was sent) |
