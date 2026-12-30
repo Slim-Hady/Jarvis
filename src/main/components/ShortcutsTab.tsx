@@ -14,7 +14,12 @@ interface ShortcutsTabProps {
   onResetDefaults: () => void;
 }
 
-type NewActionKind = "open_app" | "open_url" | "shell_command" | "builtin";
+type NewActionKind =
+  | "open_app"
+  | "close_app"
+  | "open_url"
+  | "shell_command"
+  | "builtin";
 
 function buildAction(
   kind: NewActionKind,
@@ -24,6 +29,8 @@ function buildAction(
   switch (kind) {
     case "open_app":
       return { type: "open_app", command: target.trim(), args: [] };
+    case "close_app":
+      return { type: "close_app", process_name: target.trim() };
     case "open_url":
       return { type: "open_url", url: target.trim() };
     case "shell_command":
@@ -39,6 +46,8 @@ function actionSummary(action: ShortcutAction): string {
       return `Built-in · ${action.action.replace(/_/g, " ")}`;
     case "open_app":
       return `Open App · ${action.command}`;
+    case "close_app":
+      return `Close App · ${action.process_name}`;
     case "open_url":
       return `Open URL · ${action.url}`;
     case "shell_command":
@@ -88,6 +97,9 @@ export function ShortcutsTab({
         if (item.id !== id) return item;
         if (item.action.type === "open_app") {
           return { ...item, action: { ...item.action, command: value } };
+        }
+        if (item.action.type === "close_app") {
+          return { ...item, action: { ...item.action, process_name: value } };
         }
         if (item.action.type === "open_url") {
           return { ...item, action: { ...item.action, url: value } };
@@ -140,7 +152,7 @@ export function ShortcutsTab({
   };
 
   const targetPlaceholder =
-    newKind === "open_app"
+    newKind === "open_app" || newKind === "close_app"
       ? "cosmic-term, firefox, code..."
       : newKind === "open_url"
         ? "https://github.com"
@@ -282,6 +294,7 @@ export function ShortcutsTab({
                   onChange={(e) => setNewKind(e.target.value as NewActionKind)}
                 >
                   <option value="open_app">Open Application</option>
+                  <option value="close_app">Close Application</option>
                   <option value="open_url">Open URL</option>
                   <option value="shell_command">Run Shell Command</option>
                   <option value="builtin">Built-in Jarvis Action</option>
@@ -310,9 +323,11 @@ export function ShortcutsTab({
                   <span>
                     {newKind === "open_app"
                       ? "App binary / command"
-                      : newKind === "open_url"
-                        ? "Website URL"
-                        : "Shell command"}
+                      : newKind === "close_app"
+                        ? "App process name"
+                        : newKind === "open_url"
+                          ? "Website URL"
+                          : "Shell command"}
                   </span>
                   <input
                     className="input input-full"
@@ -357,11 +372,13 @@ export function ShortcutsTab({
                 const targetVal =
                   item.action.type === "open_app"
                     ? item.action.command
-                    : item.action.type === "open_url"
-                      ? item.action.url
-                      : item.action.type === "shell_command"
-                        ? item.action.command
-                        : "";
+                    : item.action.type === "close_app"
+                      ? item.action.process_name
+                      : item.action.type === "open_url"
+                        ? item.action.url
+                        : item.action.type === "shell_command"
+                          ? item.action.command
+                          : "";
 
                 return (
                   <div className="shortcut-row" key={item.id}>

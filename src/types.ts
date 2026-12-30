@@ -24,6 +24,7 @@ export type BuiltinAction =
 export type ShortcutAction =
   | { type: "builtin"; action: BuiltinAction }
   | { type: "open_app"; command: string; args?: string[] }
+  | { type: "close_app"; process_name: string }
   | { type: "open_url"; url: string }
   | { type: "shell_command"; command: string };
 
@@ -115,9 +116,15 @@ export interface DownloadProgressEvent {
   message: string;
 }
 
+export interface SttTranscriptEvent {
+  text: string;
+  matched: boolean;
+}
+
 export const ASSISTANT_STATE_EVENT = "assistant:state";
 export const CONFIG_UPDATED_EVENT = "config:updated";
 export const DOWNLOAD_PROGRESS_EVENT = "assets:download-progress";
+export const STT_TRANSCRIPT_EVENT = "stt:transcript";
 
 export function formatGreetingPreview(
   template: string,

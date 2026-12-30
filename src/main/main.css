@@ -319,6 +319,23 @@ html[data-window="main"] #root {
   line-height: 1.5;
 }
 
+.hud-heard {
+  margin-top: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  align-self: center;
+}
+
+.hud-heard.matched {
+  color: var(--hud);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
 .home-controls {
   display: flex;
   align-items: center;

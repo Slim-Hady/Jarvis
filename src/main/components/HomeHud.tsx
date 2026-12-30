@@ -1,4 +1,8 @@
-import type { AssistantState, DownloadProgressEvent } from "../../types";
+import type {
+  AssistantState,
+  DownloadProgressEvent,
+  SttTranscriptEvent,
+} from "../../types";
 import { JarvisOrb } from "../../components/JarvisOrb";
 
 interface HomeHudProps {
@@ -10,6 +14,7 @@ interface HomeHudProps {
   needsModels: boolean;
   downloading: boolean;
   downloadProgress: DownloadProgressEvent | null;
+  lastHeard: SttTranscriptEvent | null;
   onTalk: () => void;
   onStop: () => void;
   onToggleWakeWord: (enabled: boolean) => void;
@@ -54,6 +59,7 @@ export function HomeHud({
   needsModels,
   downloading,
   downloadProgress,
+  lastHeard,
   onTalk,
   onStop,
   onToggleWakeWord,
@@ -79,6 +85,11 @@ export function HomeHud({
       <div className="hud-readout">
         <div className="hud-state">{headline}</div>
         <p className="hud-greeting">{subtitle}</p>
+        {isActive && lastHeard && (
+          <div className={`hud-heard ${lastHeard.matched ? "matched" : ""}`}>
+            Heard: &ldquo;{lastHeard.text}&rdquo;
+          </div>
+        )}
       </div>
 
       {showControls && (

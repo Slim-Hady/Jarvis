@@ -5,6 +5,7 @@ import {
   ASSISTANT_STATE_EVENT,
   CONFIG_UPDATED_EVENT,
   DOWNLOAD_PROGRESS_EVENT,
+  STT_TRANSCRIPT_EVENT,
   type AppConfig,
   type AppSnapshot,
   type AssetFolderKind,
@@ -12,6 +13,7 @@ import {
   type AssistantState,
   type ConfigPatch,
   type DownloadProgressEvent,
+  type SttTranscriptEvent,
 } from "../types";
 
 export interface NoticeBanner {
@@ -31,6 +33,7 @@ export function useJarvisRuntime() {
   const [downloading, setDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadProgressEvent | null>(null);
+  const [lastHeard, setLastHeard] = useState<SttTranscriptEvent | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -71,10 +74,18 @@ export function useJarvisRuntime() {
       }
     );
 
+    const unlistenTranscript = listen<SttTranscriptEvent>(
+      STT_TRANSCRIPT_EVENT,
+      (event) => {
+        setLastHeard(event.payload);
+      }
+    );
+
     return () => {
       void unlistenState.then((fn) => fn());
       void unlistenConfig.then((fn) => fn());
       void unlistenDownload.then((fn) => fn());
+      void unlistenTranscript.then((fn) => fn());
     };
   }, [reload]);
 
@@ -247,6 +258,7 @@ export function useJarvisRuntime() {
     saving,
     downloading,
     downloadProgress,
+    lastHeard,
     applyPatch,
     toggleWakeWord,
     triggerPushToTalk,

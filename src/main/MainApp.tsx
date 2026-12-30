@@ -98,6 +98,7 @@ export function MainApp() {
             needsModels={!rt.snapshot.kws_ready || !rt.snapshot.tts_ready}
             downloading={rt.downloading}
             downloadProgress={rt.downloadProgress}
+            lastHeard={rt.lastHeard}
             onTalk={() => void rt.triggerPushToTalk()}
             onStop={() => void rt.stopAssistant()}
             onToggleWakeWord={(enabled) => void rt.toggleWakeWord(enabled)}
