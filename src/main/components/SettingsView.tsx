@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { parseReleaseBullets } from "../releaseNotes";
 import type {
   AgentAccessMode,
   AppConfig,
@@ -120,11 +121,65 @@ export function SettingsView({
   const turnOffLabel =
     turnOffShortcut?.phrase || `${draft.assistant_name || "Jarvis"}, turn off`;
 
+  const releaseBullets = parseReleaseBullets(updateStatus?.notes, 4);
+
   return (
     <div className="settings-page">
-      <header className="page-header">
-        <h1>Settings</h1>
-        <p>Configure identity, AI model providers, offline voice, shortcuts, and power.</p>
+      <header className="page-header settings-page-header">
+        <div>
+          <h1>Settings</h1>
+          <p>Configure identity, AI model providers, offline voice, shortcuts, and power.</p>
+        </div>
+
+        <div className="settings-header-updater">
+          <div className="settings-header-updater-row">
+            <span
+              className="version-badge"
+              title={`Installed release v${snapshot.app_version}`}
+            >
+              v{snapshot.app_version}
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={updateBusy !== null}
+              onClick={onCheckForUpdate}
+            >
+              {updateBusy === "check" ? "Checking..." : "Check for Updates"}
+            </button>
+            {updateStatus?.available && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={updateBusy !== null}
+                onClick={onInstallUpdate}
+              >
+                {updateBusy === "install"
+                  ? `Updating${updateProgress !== null ? ` ${updateProgress}%` : "..."}`
+                  : `Update to v${updateStatus.version ?? "latest"}`}
+              </button>
+            )}
+          </div>
+          {updateBusy === "install" && updateProgress !== null ? (
+            <div className="settings-header-progress">
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{ width: `${updateProgress}%` }}
+                />
+              </div>
+              <span>Updating {updateProgress}%...</span>
+            </div>
+          ) : updateError ? (
+            <span className="update-inline-status warn">{updateError}</span>
+          ) : updateStatus?.message ? (
+            <span
+              className={`update-inline-status ${updateStatus.available ? "ready" : ""}`}
+            >
+              {updateStatus.message}
+            </span>
+          ) : null}
+        </div>
       </header>
 
       <nav className="settings-tabs" aria-label="Settings categories">
@@ -409,6 +464,30 @@ export function SettingsView({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <strong>Listen to screen / recording audio</strong>
+                <span>
+                  Off (recommended): automatically pauses listening while videos, recordings, or media play on your speakers so Jarvis never answers your recordings. Turn On to let Jarvis hear recordings and answer them.
+                </span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={snapshot.config.listen_to_desktop_audio}
+                  onChange={(e) =>
+                    onApplyPatch(
+                      { listen_to_desktop_audio: e.target.checked },
+                      e.target.checked
+                        ? "Jarvis will now listen to screen / recording audio when awake."
+                        : "Jarvis will now ignore desktop videos & recordings while awake."
+                    )
+                  }
+                />
+                <span className="slider" />
+              </label>
             </div>
 
             <div className="setting-row">
@@ -915,6 +994,7 @@ export function SettingsView({
           <UpdatesSection
             appVersion={snapshot.app_version}
             status={updateStatus}
+            releaseBullets={releaseBullets}
             busy={updateBusy}
             progress={updateProgress}
             error={updateError}
@@ -930,6 +1010,7 @@ export function SettingsView({
 interface UpdatesSectionProps {
   appVersion: string;
   status: UpdateStatusPayload | null;
+  releaseBullets: string[];
   busy: "check" | "install" | null;
   progress: number | null;
   error: string | null;
@@ -940,6 +1021,7 @@ interface UpdatesSectionProps {
 function UpdatesSection({
   appVersion,
   status,
+  releaseBullets,
   busy,
   progress,
   error,
@@ -968,7 +1050,7 @@ function UpdatesSection({
             disabled={busy !== null}
             onClick={onCheck}
           >
-            {busy === "check" ? "Checking..." : "Check for updates"}
+            {busy === "check" ? "Checking..." : "Check for Updates"}
           </button>
           {status?.available && (
             <button
@@ -979,21 +1061,25 @@ function UpdatesSection({
             >
               {busy === "install"
                 ? `Updating${progress !== null ? ` ${progress}%` : "..."}`
-                : status.can_auto_install
-                  ? "Update & Restart"
-                  : "Download & Install"}
+                : "Update & Restart"}
             </button>
           )}
         </div>
       </div>
+      {status?.available && releaseBullets.length > 0 && (
+        <div className="update-notes-box">
+          <strong>What&apos;s new in v{status.version}</strong>
+          <ul>
+            {releaseBullets.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {busy === "install" && progress !== null && (
         <div className="progress-row">
           <div className="progress-head">
-            <span>
-              {status?.can_auto_install
-                ? "Downloading and verifying signed update..."
-                : "Downloading latest installer..."}
-            </span>
+            <span>Downloading and installing update...</span>
             <span>{progress}%</span>
           </div>
           <div className="progress-track">

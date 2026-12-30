@@ -4,6 +4,7 @@ import { HomeHud } from "./components/HomeHud";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { WorkspacesView } from "./components/WorkspacesView";
+import { getHighlightsForVersion, parseReleaseBullets } from "./releaseNotes";
 import { useJarvisRuntime } from "./useJarvisRuntime";
 import "./main.css";
 
@@ -15,6 +16,7 @@ export function MainApp() {
   const [activeTab, setActiveTab] = useState<NavTab>("home");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showHomeControls, setShowHomeControls] = useState(false);
+  const [whatsNewDismissed, setWhatsNewDismissed] = useState(false);
   const rt = useJarvisRuntime();
 
   if (!rt.snapshot || !rt.draft) {
@@ -40,6 +42,19 @@ export function MainApp() {
       activeProvider?.kind === "gemini" &&
       rt.snapshot.configured_provider_keys.includes(activeProvider.id)
   );
+  const showWhatsNew =
+    !whatsNewDismissed &&
+    Boolean(rt.snapshot.app_version) &&
+    rt.snapshot.config.last_seen_version !== rt.snapshot.app_version;
+  const currentHighlights = getHighlightsForVersion(rt.snapshot.app_version);
+  const pendingNotesBullets = parseReleaseBullets(rt.updateStatus?.notes, 3);
+
+  const handleCloseWhatsNew = () => {
+    setWhatsNewDismissed(true);
+    if (rt.snapshot) {
+      void rt.applyPatch({ last_seen_version: rt.snapshot.app_version });
+    }
+  };
 
   return (
     <div className="app-shell">
@@ -94,9 +109,7 @@ export function MainApp() {
                   Update available: v{rt.updateStatus.version ?? "latest"}
                 </strong>
                 <span>
-                  {rt.updateStatus.can_auto_install
-                    ? `Installed v${rt.snapshot.app_version} — install and restart in one click.`
-                    : `Installed v${rt.snapshot.app_version} — click Update to download and open the new installer.`}
+                  Installed v{rt.snapshot.app_version} — click Update to install and restart automatically.
                 </span>
               </div>
               <div className="update-banner-actions">
@@ -108,9 +121,7 @@ export function MainApp() {
                 >
                   {rt.updateBusy === "install"
                     ? `Updating${rt.updateProgress !== null ? ` ${rt.updateProgress}%` : "..."}`
-                    : rt.updateStatus.can_auto_install
-                      ? "Update & Restart"
-                      : "Download & Install"}
+                    : "Update & Restart"}
                 </button>
                 <button
                   type="button"
@@ -122,6 +133,13 @@ export function MainApp() {
                 </button>
               </div>
             </div>
+            {pendingNotesBullets.length > 0 && (
+              <ul className="update-banner-notes">
+                {pendingNotesBullets.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            )}
             {rt.updateBusy === "install" && rt.updateProgress !== null && (
               <div className="progress-track update-banner-progress">
                 <div
@@ -266,6 +284,44 @@ export function MainApp() {
           />
         )}
       </main>
+
+      {showWhatsNew && (
+        <div className="whats-new-backdrop" role="dialog" aria-modal="true" aria-label={`What's new in Jarvis v${rt.snapshot.app_version}`}>
+          <div className="whats-new-modal">
+            <div className="whats-new-head">
+              <div>
+                <span className="whats-new-pill">UPDATED TO v{rt.snapshot.app_version}</span>
+                <h2>What&apos;s New in {rt.snapshot.config.assistant_name}</h2>
+              </div>
+              <button
+                type="button"
+                className="notice-close"
+                onClick={handleCloseWhatsNew}
+                aria-label="Close what's new"
+              >
+                ×
+              </button>
+            </div>
+            <ul className="whats-new-list">
+              {currentHighlights.map((item, idx) => (
+                <li key={idx}>
+                  <strong>{item.title}</strong>
+                  <span>{item.detail}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="whats-new-footer">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleCloseWhatsNew}
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

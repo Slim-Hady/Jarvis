@@ -37,6 +37,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::agent::{run_autonomous_job, AgentHooks};
 use crate::audio::capture::list_input_devices;
+use crate::audio::desktop_audio::DesktopAudioGate;
 use crate::audio::stt::SttLoadOptions;
 use crate::audio::{
     AudioService, AUDIO_GATE_LISTENING, AUDIO_GATE_SLEEPING, AUDIO_GATE_SPEAKING,
@@ -107,6 +108,7 @@ pub struct AppRuntime {
     browser_bridge: BrowserBridge,
     jobs: JobManager,
     live_voice: Arc<LiveVoiceManager>,
+    desktop_audio: Arc<DesktopAudioGate>,
     ai_busy: Arc<AtomicBool>,
     is_quitting: Arc<AtomicBool>,
 }
@@ -115,6 +117,7 @@ impl AppRuntime {
     pub fn bootstrap(paths: AppPaths) -> Result<Self, String> {
         let loaded = load_or_init_config(&paths)?;
         let initial_shortcuts = loaded.config.enabled_shortcut_phrases();
+        let desktop_audio = Arc::new(DesktopAudioGate::new(loaded.config.listen_to_desktop_audio));
         let workspaces = WorkspaceStore::new(&paths.root_dir);
         let extension_root = paths.root_dir.join("browser-bridge");
         Ok(Self {
@@ -130,7 +133,8 @@ impl AppRuntime {
             workspaces,
             browser_bridge: BrowserBridge::new(extension_root),
             jobs: JobManager::new(),
-            live_voice: Arc::new(LiveVoiceManager::new()),
+            live_voice: Arc::new(LiveVoiceManager::with_desktop_audio(Arc::clone(&desktop_audio))),
+            desktop_audio,
             ai_busy: Arc::new(AtomicBool::new(false)),
             is_quitting: Arc::new(AtomicBool::new(false)),
         })
@@ -613,6 +617,10 @@ impl AppRuntime {
         if next.live_voice_enabled != previous.live_voice_enabled && !next.live_voice_enabled {
             self.live_voice.stop_session(app);
         }
+        if next.listen_to_desktop_audio != previous.listen_to_desktop_audio {
+            self.desktop_audio
+                .set_allow_desktop_audio(next.listen_to_desktop_audio);
+        }
 
         if next.assistant_name != previous.assistant_name {
             sync_assistant_identity(app, &next.assistant_name);
@@ -944,6 +952,7 @@ impl AppRuntime {
             stt_options,
             input_device.as_deref(),
             Arc::clone(&self.audio_gate),
+            Arc::clone(&self.desktop_audio),
             move || {
                 let runtime = app_wake.state::<AppRuntime>();
                 let cfg = runtime.config_snapshot();
@@ -1461,6 +1470,10 @@ pub fn run() {
             // Pre-warm the wake greeting and already-listening reply in RAM so both speak immediately.
             runtime.prewarm_voice_phrases(&cfg);
             runtime.start_awake_reminder_loop(handle.clone());
+            runtime.desktop_audio.start_monitor(
+                Arc::clone(&runtime.audio_gate),
+                Arc::clone(&runtime.reminder_stop),
+            );
             let resource_dir = handle.path().resource_dir().ok();
             runtime
                 .browser_bridge()

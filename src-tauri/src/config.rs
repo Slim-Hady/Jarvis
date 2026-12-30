@@ -103,6 +103,12 @@ pub struct AppConfig {
     pub live_screen_vision: bool,
     /// Voice synthesis engine for all non-Live models, workspaces, greetings & shortcuts (`piper_offline` | `gemini_tts`).
     pub tts_engine: TtsEngineKind,
+    /// When `false` (default), Jarvis pauses awake mic listening while other apps play recordings/videos on speakers (`ADR-VP-12`).
+    #[serde(default)]
+    pub listen_to_desktop_audio: bool,
+    /// Last app version whose post-update "What's New" modal the user dismissed (`ADR-UI-09`).
+    #[serde(default)]
+    pub last_seen_version: String,
     /// Legacy compatibility fields (migrated into `providers` automatically if present).
     #[serde(default, skip_serializing)]
     pub active_provider: Option<ProviderKind>,
@@ -148,6 +154,8 @@ impl Default for AppConfig {
             live_voice_name: DEFAULT_LIVE_VOICE_NAME.to_string(),
             live_screen_vision: false,
             tts_engine: TtsEngineKind::PiperOffline,
+            listen_to_desktop_audio: false,
+            last_seen_version: String::new(),
             active_provider: None,
             opencode_model: None,
             groq_model: None,
@@ -439,6 +447,12 @@ impl AppConfig {
         if let Some(v) = patch.tts_engine {
             self.tts_engine = v;
         }
+        if let Some(v) = patch.listen_to_desktop_audio {
+            self.listen_to_desktop_audio = v;
+        }
+        if let Some(v) = patch.last_seen_version {
+            self.last_seen_version = v.trim().to_string();
+        }
         if let Some(v) = patch.shortcuts {
             self.shortcuts = v;
         } else if self.assistant_name.trim() != old_assistant.trim() {
@@ -483,6 +497,8 @@ pub struct ConfigPatch {
     pub live_voice_name: Option<String>,
     pub live_screen_vision: Option<bool>,
     pub tts_engine: Option<TtsEngineKind>,
+    pub listen_to_desktop_audio: Option<bool>,
+    pub last_seen_version: Option<String>,
 }
 
 /// Canonical folder layout under `~/.local/share/jarvis/` (Linux) or `%APPDATA%/jarvis/` (Windows).

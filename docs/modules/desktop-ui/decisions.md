@@ -51,6 +51,9 @@ All design decisions agreed for the `desktop-ui` module (`src/{main.tsx,types.ts
   2. Call `malloc_trim(0)` on Linux after closing the `main` window to tray or ending a Gemini Live session, and configure ONNX Runtime (`OpenWakeWordEngine`) with minimal arena/thread footprint (`intra_threads = 1`, `inter_threads = 1`, `with_memory_pattern(false)`).
 - **Why:** Cuts `WebKitWebProcess` `SkiaGPU` CPU from ~16–20% down to ~1–2% while speaking, 0% when hidden/minimized, and returns freed Rust heap pages immediately to the OS.
 
-## ADR-UI-09: Always-Visible In-App Update Button & Top Banner
-- **Decision:** Lift update state (`update:available`, `update:progress`, `check_for_update`, `install_update`) into `useJarvisRuntime` so it is active from app launch on every tab. Display a dismissible top update banner in `MainApp`, a persistent cyan **Update to vX.Y.Z** button + version label in `Sidebar` footer whenever a newer release exists, and full check/install controls in **Settings → System**.
-- **Why:** Users on older versions expect to immediately spot and click an Update button without digging into Settings.
+## ADR-UI-09: Always-Visible Update Controls & Post-Update "What's New" Explanation Modal
+- **Decision:** Lift update state into `useJarvisRuntime` so it is active from app launch on every tab. Display:
+  1. A top-right **Settings header update bar** showing the installed release number (`vX.Y.Z`), a **Check for Updates** button, a clear **"No update available"** status when current, and an **Update** button when newer builds exist.
+  2. A dismissible top update banner (with inline release notes preview) + a persistent Sidebar **Update to vX.Y.Z** button.
+  3. A one-time post-update **"Updated to Jarvis vX.Y.Z — What's New"** modal triggered automatically on first launch whenever `config.last_seen_version != app_version`.
+- **Why:** Users immediately see their installed version, can check/install updates from the top right of Settings or the Sidebar, and immediately learn what changed after every upgrade.

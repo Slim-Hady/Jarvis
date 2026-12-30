@@ -202,9 +202,9 @@ async fn check_via_github_feed(
             current_version: current_version.clone(),
             notes,
             message: format!(
-                "Jarvis v{remote_version} is available (installed: v{current_version}). Click Update to download and open the .deb installer."
+                "Update available: v{remote_version} (installed: v{current_version})."
             ),
-            can_auto_install: false,
+            can_auto_install: true,
             download_url: Some(deb_url),
         };
         cache_status(&payload);
@@ -218,11 +218,11 @@ async fn check_via_github_feed(
         current_version: current_version.clone(),
         notes: None,
         message: if manual {
-            format!("Jarvis v{current_version} is up to date.")
+            format!("No update available (v{current_version} is the latest).")
         } else {
             String::new()
         },
-        can_auto_install: false,
+        can_auto_install: true,
         download_url: None,
     };
     cache_status(&payload);
@@ -284,7 +284,7 @@ pub async fn check(app: &AppHandle, manual: bool) -> UpdateStatusPayload {
                 current_version: current_version.clone(),
                 notes: None,
                 message: if manual {
-                    format!("Jarvis v{current_version} is up to date.")
+                    format!("No update available (v{current_version} is the latest).")
                 } else {
                     String::new()
                 },
@@ -403,17 +403,48 @@ async fn download_and_open_linux_deb(app: &AppHandle) -> Result<String, String> 
         .await
         .map_err(|e| format!("Failed finalizing installer file: {e}"))?;
 
-    // Open the downloaded `.deb` with the OS package installer (COSMIC Store / Ubuntu Software / GDebi).
+    // On Linux `.deb` installs, upgrade cleanly via native PolicyKit (`pkexec apt-get install -y`)
+    // and restart Jarvis automatically; fall back to `xdg-open` if `pkexec` is unavailable (`ADR-RP-07`).
     #[cfg(target_os = "linux")]
     {
-        if let Ok(child) = std::process::Command::new("xdg-open")
+        let pkexec_res = tokio::process::Command::new("pkexec")
+            .args(["apt-get", "install", "-y"])
             .arg(&final_path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            crate::os_util::reap_child_in_background(child);
+            .status()
+            .await;
+
+        match pkexec_res {
+            Ok(status) if status.success() => {
+                info!(
+                    target: "jarvis::updater",
+                    version = %version,
+                    "Linux .deb upgrade succeeded via pkexec; restarting Jarvis"
+                );
+                let runtime = app.state::<AppRuntime>();
+                runtime.mark_quitting();
+                runtime.shutdown(app);
+                app.restart();
+            }
+            Ok(status) if matches!(status.code(), Some(126) | Some(127)) => {
+                return Ok(format!(
+                    "Update cancelled. Installer saved at {} if you want to install later.",
+                    final_path.display()
+                ));
+            }
+            _ => {
+                if let Ok(child) = std::process::Command::new("xdg-open")
+                    .arg(&final_path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    crate::os_util::reap_child_in_background(child);
+                }
+            }
         }
     }
 

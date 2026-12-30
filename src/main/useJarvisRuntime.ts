@@ -590,6 +590,8 @@ export function useJarvisRuntime() {
       setUpdateStatus(result);
       if (result.available) {
         setUpdateBannerDismissed(false);
+      } else if (manual && result.message) {
+        setNotice({ tone: "info", text: result.message });
       }
     } catch (err) {
       setUpdateError(String(err));

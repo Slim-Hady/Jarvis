@@ -26,6 +26,7 @@ use tracing::{debug, info, warn};
 
 use crate::agent::{execute_live_tool_call, AgentHooks, TabSpamGuard};
 use crate::audio::capture::MicCaptureStream;
+use crate::audio::desktop_audio::DesktopAudioGate;
 use crate::audio::streaming_out::{f32_to_pcm16_le, StreamingPcmOutput};
 use crate::computer_control::{capture_live_screen_jpeg_with_thumb, compute_frame_diff_pct};
 use crate::config::AppConfig;
@@ -111,6 +112,7 @@ pub struct LiveVoiceManager {
     session: Mutex<Option<ActiveLiveSession>>,
     connected: Arc<AtomicBool>,
     next_session_id: AtomicU64,
+    desktop_audio: Arc<DesktopAudioGate>,
 }
 
 impl Default for LiveVoiceManager {
@@ -121,11 +123,16 @@ impl Default for LiveVoiceManager {
 
 impl LiveVoiceManager {
     pub fn new() -> Self {
+        Self::with_desktop_audio(Arc::new(DesktopAudioGate::new(false)))
+    }
+
+    pub fn with_desktop_audio(desktop_audio: Arc<DesktopAudioGate>) -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         Self {
             session: Mutex::new(None),
             connected: Arc::new(AtomicBool::new(false)),
             next_session_id: AtomicU64::new(1),
+            desktop_audio,
         }
     }
 
@@ -201,8 +208,8 @@ impl LiveVoiceManager {
             return false;
         };
         // Pause outbound mic forwarding during speaker playback + 180 ms echo decay
-        // so laptop speakers never falsely self-interrupt.
-        if sess.audio_out.is_playing_or_echo_tail() {
+        // OR while another desktop app/recording is playing audio and `listen_to_desktop_audio == false`.
+        if sess.audio_out.is_playing_or_echo_tail() || self.desktop_audio.should_suppress_mic() {
             return true;
         }
         if self.connected.load(Ordering::SeqCst) {
@@ -284,6 +291,7 @@ impl LiveVoiceManager {
             let stop_clone = Arc::clone(&mic_stop);
             let conn_clone = Arc::clone(&connected_flag);
             let out_clone = Arc::clone(&audio_out);
+            let desktop_audio_clone = Arc::clone(&self.desktop_audio);
 
             let _ = std::thread::Builder::new()
                 .name("jarvis-live-ptt-mic".to_string())
@@ -293,6 +301,7 @@ impl LiveVoiceManager {
                             Ok(chunk) => {
                                 if conn_clone.load(Ordering::SeqCst)
                                     && !out_clone.is_playing_or_echo_tail()
+                                    && !desktop_audio_clone.should_suppress_mic()
                                 {
                                     let pcm = f32_to_pcm16_le(&chunk);
                                     let _ = tx_clone.try_send(OutboundCmd::AudioPcm16(pcm));

@@ -130,6 +130,8 @@ export interface AppConfig {
   live_voice_name: string;
   live_screen_vision: boolean;
   tts_engine: TtsEngineKind;
+  listen_to_desktop_audio: boolean;
+  last_seen_version: string;
 }
 
 export interface OrbGeometry {

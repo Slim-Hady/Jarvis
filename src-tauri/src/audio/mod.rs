@@ -8,6 +8,7 @@
 //! - [`downloader`] — Streaming installer for default open-source voice and wake-word models.
 
 pub mod capture;
+pub mod desktop_audio;
 pub mod downloader;
 pub mod gemini_tts;
 pub mod openwakeword;
@@ -32,6 +33,7 @@ pub const AUDIO_GATE_SPEAKING: u8 = 2;
 use tracing::{debug, error, info, warn};
 
 use crate::audio::capture::{MicCaptureStream, CHUNK_SAMPLES, TARGET_SAMPLE_RATE};
+use crate::audio::desktop_audio::DesktopAudioGate;
 use crate::audio::openwakeword::{resolve_oww_files, supports_oww_phrase, OpenWakeWordEngine};
 use crate::audio::stt::{
     resolve_stt_files, resolve_vad_model, NativeMoonshineStt, SttEngineKind, SttLoadOptions,
@@ -112,6 +114,7 @@ impl AudioService {
         stt_options: SttLoadOptions,
         input_device: Option<&str>,
         audio_gate: Arc<AtomicU8>,
+        desktop_audio: Arc<DesktopAudioGate>,
         on_wake: FWake,
         on_shortcut: FShortcut,
         on_transcript: FTranscript,
@@ -219,6 +222,7 @@ impl AudioService {
                 let mut post_speech_cooldown: u8 = 0;
                 let mut boosted: Vec<f32> = Vec::with_capacity(CHUNK_SAMPLES);
                 let mut active_stt: Option<NativeMoonshineStt> = None;
+                let mut was_media_suppressed = false;
 
                 while !worker_stop.load(Ordering::SeqCst) {
                     match rx.recv() {
@@ -228,6 +232,30 @@ impl AudioService {
                             }
 
                             let gate = audio_gate.load(Ordering::SeqCst);
+
+                            // Desktop/recording audio suppression (`ADR-VP-12`):
+                            // When `listen_to_desktop_audio == false` and another app is playing audio
+                            // on system speakers, pause awake mic forwarding so Jarvis never answers
+                            // a playing recording or video.
+                            if gate == AUDIO_GATE_LISTENING && desktop_audio.should_suppress_mic() {
+                                if !was_media_suppressed {
+                                    was_media_suppressed = true;
+                                    if let Some(ref mut stt) = active_stt {
+                                        stt.reset();
+                                    }
+                                    if let Some(ref mut skws) = shortcuts_engine {
+                                        skws.reset();
+                                    }
+                                }
+                                prev_gate = gate;
+                                continue;
+                            }
+                            if was_media_suppressed {
+                                was_media_suppressed = false;
+                                if let Some(ref mut stt) = active_stt {
+                                    stt.reset();
+                                }
+                            }
 
                             // Real-Time Gemini Live Mode fast-path:
                             // When awake and a Live Voice session is actively consuming PCM, stream raw
