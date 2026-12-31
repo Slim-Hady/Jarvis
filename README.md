@@ -4,6 +4,8 @@
 
 # Jarvis
 
+<a href="https://github.com/Slim-Hady/Jarvis/releases"><img src="https://img.shields.io/github/downloads/Slim-Hady/Jarvis/total?style=flat-square&color=00d2ff&label=Downloads" alt="GitHub Downloads"></a>
+
 **Your voice-first autonomous desktop agent — real-time neural voice & screen vision, offline-ready, your choice of AI brain.**
 
 Say **"Hey Jarvis"** to wake, then speak naturally in **Arabic, English, German, or 70+ languages**.<br>
